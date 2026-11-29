@@ -8,12 +8,19 @@
     "start": "node server/index.js",
     "test": "node --test tests/*.test.js",
     "electron": "electron .",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win --x64 --ia32",
+    "dist:mac": "electron-builder --mac --arm64"
   },
   "devDependencies": {
     "acorn": "8.15.0",
+    "electron": "22.3.27",
+    "electron-builder": "^26.0.0",
     "esbuild": "^0.25.12",
-    "JSCPP": "^2.0.9"
+    "JSCPP": "^2.0.9",
+    "monaco-editor": "0.52.2",
+    "php-wasm": "0.2.0",
+    "pyodide": "0.29.5"
   },
   "build": {
     "appId": "mg.samsriah.3scompilator",
@@ -21,21 +28,38 @@
     "files": [
       "index.html",
       "admin.html",
+      "epreuve.html",
+      "sw.js",
       "manifest.webmanifest",
       "css/**",
       "js/**",
       "vendor/**",
       "assets/**",
-      "electron/**"
+      "electron/**",
+      "server/app.js"
     ],
     "mac": {
       "icon": "assets/logo-512.png",
-      "category": "public.app-category.education"
+      "category": "public.app-category.education",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ]
     },
     "win": {
       "icon": "assets/logo-512.png",
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
       ]
     },
     "linux": {
@@ -43,12 +67,45 @@
       "target": [
         "AppImage"
       ]
-    }
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "3S Compilator"
+    },
+    "extraResources": [
+      {
+        "from": "node_modules/monaco-editor/min",
+        "to": "offline/monaco-editor/min"
+      },
+      {
+        "from": "node_modules/pyodide",
+        "to": "offline/pyodide",
+        "filter": [
+          "pyodide.js",
+          "pyodide.asm.js",
+          "pyodide.asm.wasm",
+          "python_stdlib.zip",
+          "pyodide-lock.json"
+        ]
+      },
+      {
+        "from": "node_modules/php-wasm",
+        "to": "offline/php-wasm",
+        "filter": [
+          "*.mjs",
+          "6733ae879e026f8b36961884052b87de4def4e15.wasm"
+        ]
+      }
+    ]
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "postgres": "^3.4.7"
   }
 }

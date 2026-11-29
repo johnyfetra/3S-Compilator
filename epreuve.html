@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Épreuves · 3S Compilator</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0026a8">
+<link rel="icon" href="assets/logo-64.png">
+<link rel="stylesheet" href="css/style.css">
+<script>
+  try {
+    var t = (JSON.parse(localStorage.getItem('3s:prefs')) || {}).theme;
+    if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body class="exam-page">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-7 6 7 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l7 6-7 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="topbar">
+  <a class="brand" href="./" aria-label="Retour au compilateur">
+    <img src="assets/logo-192.png" alt="Logo SAMSRIAH School" class="brand-logo" width="40" height="40">
+    <span class="brand-text">
+      <strong>3S Compilator</strong>
+      <small id="examBrand">Épreuves</small>
+    </span>
+  </a>
+  <div class="topbar-actions">
+    <span id="studentBadge" class="user-badge" hidden></span>
+    <a id="backLink" class="btn btn-ghost" href="./"><svg class="icon"><use href="#i-code"/></svg><span class="label">Compilateur</span></a>
+    <button id="themeBtn" class="btn btn-icon" type="button" aria-label="Changer de thème">
+      <svg class="icon icon-moon"><use href="#i-moon"/></svg>
+      <svg class="icon icon-sun"><use href="#i-sun"/></svg>
+    </button>
+  </div>
+</header>
+
+<!-- 1. Choix de la classe, du nom et de l'épreuve -->
+<main id="pickView" class="login-view">
+  <div class="login-card exam-card">
+    <h1>Passer une épreuve</h1>
+    <p class="muted">Choisissez votre classe, puis votre nom.</p>
+    <div class="field-row">
+      <label class="field">1. Ma classe<select id="pClass" required></select></label>
+      <label class="field">2. Mon nom<select id="pStudent" required disabled></select></label>
+    </div>
+    <p id="pickError" class="form-error" hidden></p>
+    <h2 class="exam-list-title" id="listTitle" hidden>3. Épreuve</h2>
+    <ul id="examList" class="exam-list"></ul>
+  </div>
+</main>
+
+<!-- 2. Consignes -->
+<main id="introView" class="login-view" hidden>
+  <div class="login-card exam-card exam-intro">
+    <span id="introKind" class="exam-kind"></span>
+    <h1 id="introTitle"></h1>
+    <ul id="introMeta" class="intro-meta" aria-label="Informations sur l'épreuve"></ul>
+
+    <h2 class="intro-heading">Consignes</h2>
+    <ol id="introText" class="intro-steps"></ol>
+
+    <div class="intro-callouts">
+      <p class="callout callout-warn"><strong>Remise définitive.</strong> Après « Remettre ma copie », vous ne pourrez plus modifier vos réponses.</p>
+      <p class="callout callout-info"><strong>Correction automatique.</strong> Chaque ligne de code et votre raisonnement sont pris en compte, pas seulement le résultat.</p>
+    </div>
+
+    <div class="dialog-actions">
+      <button id="introBack" class="btn btn-ghost" type="button">Retour</button>
+      <button id="startBtn" class="btn btn-primary" type="button">Commencer l'épreuve</button>
+    </div>
+  </div>
+</main>
+
+<!-- 3. Épreuve : sujet en haut, programme et sortie en bas -->
+<div id="examView" class="exam-view" hidden>
+  <section id="subjectPane" class="exam-subject pane" aria-label="Sujet">
+    <div class="pane-head">
+      <nav id="exNav" class="ex-nav" aria-label="Exercices"></nav>
+      <div class="spacer"></div>
+      <button id="prevBtn" class="btn btn-ghost btn-small" type="button"><svg class="icon"><use href="#i-prev"/></svg><span class="label">Précédent</span></button>
+      <button id="nextBtn" class="btn btn-ghost btn-small" type="button"><span class="label">Suivant</span><svg class="icon"><use href="#i-next"/></svg></button>
+      <button id="submitBtn" class="btn btn-primary btn-small" type="button"><svg class="icon"><use href="#i-check"/></svg><span>Remettre ma copie</span></button>
+    </div>
+    <div class="exam-statement">
+      <h2 id="exTitle"></h2>
+      <p id="exText"></p>
+    </div>
+  </section>
+
+  <div class="row-splitter" id="rowSplitter" role="separator" aria-orientation="horizontal" aria-label="Redimensionner le sujet" title="Glisser pour agrandir le sujet ou le code (double-clic : taille par défaut)" tabindex="0"></div>
+
+  <main class="workspace" id="workspace">
+    <section class="pane editor-pane" aria-label="Programme">
+      <div class="pane-head">
+        <div class="file-tab">
+          <img id="fileIcon" src="" alt="" width="18" height="18">
+          <span id="fileName"></span>
+        </div>
+        <div class="spacer"></div>
+        <span id="saved" class="muted exam-saved">Enregistré sur cet appareil</span>
+        <span class="sym-group" role="group" aria-label="Insérer un symbole">
+          <button class="btn btn-ghost btn-small sym-btn" type="button" data-insert="{" title="Insérer {   (Mac : ⌥ + ( )" aria-label="Insérer une accolade ouvrante">{</button>
+          <button class="btn btn-ghost btn-small sym-btn" type="button" data-insert="}" title="Insérer }   (Mac : ⌥ + ) )" aria-label="Insérer une accolade fermante">}</button>
+        </span>
+        <button id="runBtn" class="btn btn-primary" type="button" title="Exécuter (Ctrl+Entrée)">
+          <svg class="icon"><use href="#i-play"/></svg><span>Exécuter</span>
+        </button>
+        <button id="stopBtn" class="btn btn-danger" type="button" hidden>
+          <svg class="icon"><use href="#i-stop"/></svg><span>Arrêter</span>
+        </button>
+      </div>
+      <div id="editor" class="editor-host"></div>
+    </section>
+
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="Redimensionner les colonnes" title="Glisser pour élargir le code ou le résultat (double-clic : moitié-moitié)" tabindex="0"></div>
+
+    <section class="pane output-pane" aria-label="Résultat">
+      <div class="pane-head">
+        <span class="pane-title">Résultat</span>
+        <span id="status" class="status" data-kind="idle">Prêt</span>
+        <div class="spacer"></div>
+        <button id="clearBtn" class="btn btn-ghost btn-small" type="button">Effacer</button>
+      </div>
+      <pre id="console" class="console" tabindex="0" aria-label="Console"></pre>
+    </section>
+  </main>
+</div>
+
+<!-- 4. Copie remise -->
+<main id="doneView" class="login-view" hidden>
+  <div class="login-card exam-card exam-done">
+    <svg class="exam-done-icon" aria-hidden="true"><use href="#i-check"/></svg>
+    <h1>Copie remise</h1>
+    <p id="doneText" class="muted"></p>
+    <div class="dialog-actions">
+      <a class="btn btn-ghost" href="./">Retour au compilateur</a>
+      <button id="doneBack" class="btn btn-primary" type="button">Autres épreuves</button>
+    </div>
+  </div>
+</main>
+
+<dialog id="confirmDialog" class="dialog confirm-dialog">
+  <form id="confirmForm" method="dialog">
+    <div class="dialog-head"><h2>Remettre ma copie ?</h2></div>
+    <p id="confirmText" class="confirm-summary"></p>
+    <div id="confirmMissing" class="callout callout-warn" hidden>
+      <strong id="confirmMissingTitle"></strong>
+      <span>Ils compteront 0 point. Cliquez sur un numéro pour y retourner :</span>
+      <div id="confirmMissingList" class="confirm-jump"></div>
+    </div>
+    <div id="confirmCheck" class="callout callout-info" hidden>
+      <strong>À vérifier si vous avez le temps</strong>
+      <span id="confirmCheckText"></span>
+    </div>
+    <p class="callout callout-danger"><strong>Remise définitive</strong>Après la remise, vous ne pourrez plus revenir sur cette épreuve ni modifier vos réponses, même si certains exercices sont incomplets ou ne fonctionnent pas.</p>
+    <p id="submitError" class="form-error" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel" formnovalidate>Continuer l'épreuve</button>
+      <button id="confirmBtn" class="btn btn-primary" value="ok">Oui, remettre définitivement</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script type="module" src="js/exam.js"></script>
+</body>
+</html>

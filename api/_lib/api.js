@@ -23,12 +23,31 @@
 //   POST   /api/admin/teachers              { username, name, password, classes }  (super admin)
 //   PUT    /api/admin/teachers/:id          { name, classes, password? }           (super admin)
 //   DELETE /api/admin/teachers/:id                                                 (super admin)
+//
+// Épreuves (devoir, DS, examen) : le PDF est découpé en exercices dans le navigateur (js/exam-parse.js).
+//   GET    /api/assessments?className=&studentId=   épreuves ouvertes de la classe (+ déjà remise ?) (public)
+//   GET    /api/assessments/:id                     consignes et énoncés (épreuve ouverte)          (public)
+//   POST   /api/assessments/:id/submit              { studentId, answers: [{ code, output }] } : copie définitive,
+//                                                   corrigée aussitôt par l'IA (ANTHROPIC_API_KEY)
+//   GET    /api/admin/assessments                   épreuves visibles, avec nombre de copies et moyenne
+//   POST   /api/admin/assessments                   { title, kind, className, teacherId, lang, scale, instructions, exercises, open }
+//   GET    /api/admin/assessments/:id               épreuve + copies (note finale de chacune)
+//   PUT    /api/admin/assessments/:id               mêmes champs que la création (barème modifiable à tout moment)
+//   DELETE /api/admin/assessments/:id               (supprime aussi les copies)
+//   GET    /api/admin/attempts/:id                  copie complète : code, sortie, correction ligne par ligne
+//   PUT    /api/admin/attempts/:id                  { scores: [note/10 | null], comment } : notes de l'enseignant
+//   POST   /api/admin/attempts/:id/grade            relance la correction automatique
+//   DELETE /api/admin/attempts/:id                  (l'élève pourra refaire l'épreuve)
 
 const { createStore } = require('./store');
 const auth = require('./auth');
+const { createGrader, finalScore } = require('./grader');
 
 const LANGS = new Set(['javascript', 'python', 'php', 'c', 'cpp', 'pseudocode']);
-const MAX_BODY = 300 * 1024;
+const MAX_BODY = 600 * 1024;
+const KINDS = ['Devoir', 'DS', 'Examen'];
+const SCALES = [10, 15, 20, 30, 40, 100];
+const MAX_EXERCISES = 30;
 const MAX_CODE = 200 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -200,7 +219,78 @@ function isHttps(req) {
   return req.headers['x-forwarded-proto'] === 'https' || Boolean(req.socket && req.socket.encrypted);
 }
 
-function createHandler(env = process.env, store = createStore(env)) {
+// ---------------------------------------------------------------- Épreuves
+// Un professeur voit les épreuves qui lui sont attribuées (ou sans professeur, dans ses classes).
+const canSeeAssessment = (user, a) => user.role === 'superadmin'
+  || (a.teacherId ? a.teacherId === user.id : user.classes.includes(a.className));
+
+async function validAssessment(body, store, user) {
+  const settings = await store.getSettings();
+  const data = {
+    title: text(body.title, 'titre', 120),
+    kind: KINDS.includes(body.kind) ? body.kind : 'Devoir',
+    className: text(body.className, 'classe', 60),
+    lang: text(body.lang, 'langage', 20),
+    scale: SCALES.includes(Number(body.scale)) ? Number(body.scale) : 20,
+    instructions: text(body.instructions, 'consignes', 5000, false),
+    open: body.open !== false,
+  };
+  if (!settings.classes.includes(data.className)) throw new HttpError(400, 'Classe inconnue.');
+  if (!LANGS.has(data.lang)) throw new HttpError(400, 'Langage inconnu.');
+  if (!Array.isArray(body.exercises) || !body.exercises.length || body.exercises.length > MAX_EXERCISES) {
+    throw new HttpError(400, `Entre 1 et ${MAX_EXERCISES} exercices.`);
+  }
+  data.exercises = body.exercises.map((ex, i) => ({
+    title: text(ex && ex.title, `titre de l'exercice ${i + 1}`, 120),
+    statement: text(ex && ex.statement, `énoncé de l'exercice ${i + 1}`, 8000),
+  }));
+  if (user.role === 'superadmin') {
+    const id = body.teacherId ? String(body.teacherId) : '';
+    const t = UUID.test(id) ? await store.getTeacher(id) : null;
+    if (id && !t) throw new HttpError(400, 'Professeur inconnu.');
+    data.teacherId = t ? t.id : null;
+  } else {
+    if (!user.classes.includes(data.className)) throw new HttpError(403, 'Cette classe ne vous est pas attribuée.');
+    data.teacherId = user.id;
+  }
+  return data;
+}
+
+const publicAssessment = ({ id, title, kind, className, lang, instructions, exercises }) => ({ id, title, kind, className, lang, instructions, exercises });
+const attemptSummary = (t, a) => ({
+  id: t.id, studentId: t.studentId, student: t.student, className: t.className, submittedAt: t.submittedAt,
+  status: t.grade ? t.grade.status : 'pending', score: finalScore(t, a.scale), scale: a.scale, overridden: Boolean(t.override),
+});
+
+// La correction ne bloque jamais l'enregistrement de la copie : en cas d'échec, elle reste à relancer.
+async function gradeAttempt(grader, assessment, attempt, store) {
+  let grade;
+  if (!grader) grade = { status: 'pending', error: 'Correction automatique non configurée (ANTHROPIC_API_KEY manquant).' };
+  else {
+    try {
+      grade = await grader(assessment, attempt.answers);
+    } catch (e) {
+      console.error('[grader]', e);
+      grade = { status: 'error', error: e.message || 'Correction impossible.' };
+    }
+  }
+  return store.updateAttempt(attempt.id, { grade });
+}
+
+function validAnswers(body, assessment) {
+  if (!Array.isArray(body.answers)) throw new HttpError(400, 'Réponses attendues.');
+  const answers = assessment.exercises.map((_, i) => {
+    const a = body.answers[i] || {};
+    return {
+      code: typeof a.code === 'string' ? a.code : '',
+      output: typeof a.output === 'string' ? a.output.slice(-10_000) : '',
+    };
+  });
+  if (answers.reduce((n, a) => n + a.code.length, 0) > MAX_CODE) throw new HttpError(413, 'Copie trop volumineuse.');
+  return answers;
+}
+
+function createHandler(env = process.env, store = createStore(env), grader = createGrader(env)) {
   return async function handler(req, res) {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -226,7 +316,34 @@ function createHandler(env = process.env, store = createStore(env)) {
         return send(res, 201, await store.createSubmission(data));
       }
 
-      let m = /^\/submissions\/([^/]+)$/.exec(route);
+      if (route === '/assessments' && method === 'GET') {
+        const className = url.searchParams.get('className') || '';
+        const studentId = url.searchParams.get('studentId') || '';
+        const done = UUID.test(studentId) ? new Set((await store.listAttempts({ studentId })).map((t) => t.assessmentId)) : new Set();
+        const list = (await store.listAssessments()).filter((a) => a.open && a.className === className);
+        return send(res, 200, list.map((a) => ({ id: a.id, title: a.title, kind: a.kind, lang: a.lang, exercises: a.exercises.length, submitted: done.has(a.id) })));
+      }
+
+      let m = /^\/assessments\/([^/]+)(\/submit)?$/.exec(route);
+      if (m) {
+        const a = UUID.test(m[1]) ? await store.getAssessment(m[1]) : null;
+        if (!a || !a.open) throw new HttpError(404, 'Épreuve introuvable ou fermée.');
+        if (!m[2] && method === 'GET') return send(res, 200, publicAssessment(a));
+        if (m[2] && method === 'POST') {
+          const body = await readJson(req);
+          const student = UUID.test(String(body.studentId)) ? await store.getStudent(body.studentId) : null;
+          if (!student || student.className !== a.className) throw new HttpError(400, 'Élève inconnu dans cette classe.');
+          const created = await store.createAttempt({
+            assessmentId: a.id, studentId: student.id, student: student.name, className: student.className,
+            answers: validAnswers(body, a), grade: { status: 'pending' },
+          });
+          if (!created) throw new HttpError(409, 'Vous avez déjà remis votre copie pour cette épreuve.');
+          await gradeAttempt(grader, a, created, store);
+          return send(res, 201, { id: created.id, submittedAt: created.submittedAt });
+        }
+      }
+
+      m = /^\/submissions\/([^/]+)$/.exec(route);
       if (m && method === 'PUT') {
         if (!UUID.test(m[1])) throw new HttpError(404, 'Devoir introuvable.');
         const data = await validSubmission(await readJson(req), store);
@@ -341,6 +458,65 @@ function createHandler(env = process.env, store = createStore(env)) {
           }
           if (method === 'DELETE') {
             if (!(await store.deleteTeacher(m[1]))) throw new HttpError(404, 'Professeur introuvable.');
+            return send(res, 200, { ok: true });
+          }
+        }
+
+        if (route === '/admin/assessments' && method === 'GET') {
+          const [list, attempts] = await Promise.all([store.listAssessments(), store.listAttempts({})]);
+          return send(res, 200, list.filter((a) => canSeeAssessment(user, a)).map((a) => {
+            const scores = attempts.filter((t) => t.assessmentId === a.id).map((t) => finalScore(t, a.scale));
+            const graded = scores.filter((x) => x !== null);
+            const { exercises, instructions, ...rest } = a;
+            return { ...rest, exercises: exercises.length, attempts: scores.length, average: graded.length ? Math.round((graded.reduce((x, y) => x + y, 0) / graded.length) * 100) / 100 : null };
+          }));
+        }
+        if (route === '/admin/assessments' && method === 'POST') {
+          return send(res, 201, await store.createAssessment(await validAssessment(await readJson(req), store, user)));
+        }
+        m = /^\/admin\/assessments\/([^/]+)$/.exec(route);
+        if (m) {
+          const a = UUID.test(m[1]) ? await store.getAssessment(m[1]) : null;
+          if (!a || !canSeeAssessment(user, a)) throw new HttpError(404, 'Épreuve introuvable.');
+          if (method === 'GET') {
+            const attempts = await store.listAttempts({ assessmentId: a.id });
+            return send(res, 200, { ...a, attempts: attempts.map((t) => attemptSummary(t, a)) });
+          }
+          if (method === 'PUT') {
+            const data = await validAssessment(await readJson(req), store, user);
+            // Un professeur ne peut pas réattribuer l'épreuve à un autre.
+            if (user.role !== 'superadmin') data.teacherId = a.teacherId || user.id;
+            return send(res, 200, await store.updateAssessment(a.id, data));
+          }
+          if (method === 'DELETE') {
+            await store.deleteAssessment(a.id);
+            return send(res, 200, { ok: true });
+          }
+        }
+        m = /^\/admin\/attempts\/([^/]+)(\/grade)?$/.exec(route);
+        if (m) {
+          const t = UUID.test(m[1]) ? await store.getAttempt(m[1]) : null;
+          const a = t && await store.getAssessment(t.assessmentId);
+          if (!a || !canSeeAssessment(user, a)) throw new HttpError(404, 'Copie introuvable.');
+          const full = (x) => ({ ...x, ...attemptSummary(x, a), assessment: { id: a.id, title: a.title, kind: a.kind, lang: a.lang, scale: a.scale, exercises: a.exercises } });
+          if (m[2] && method === 'POST') return send(res, 200, full(await gradeAttempt(grader, a, t, store)));
+          if (!m[2] && method === 'GET') return send(res, 200, full(t));
+          if (!m[2] && method === 'PUT') {
+            const body = await readJson(req);
+            if (!Array.isArray(body.scores)) throw new HttpError(400, 'Notes attendues.');
+            const scores = a.exercises.map((_, i) => {
+              const v = body.scores[i];
+              if (v === null || v === undefined || v === '') return null;
+              const n = Number(v);
+              if (!(n >= 0 && n <= 10)) throw new HttpError(400, 'Chaque note est sur 10.');
+              return n;
+            });
+            const comment = text(body.comment, 'commentaire', 2000, false);
+            const override = scores.some((x) => x !== null) || comment ? { scores, comment } : null;
+            return send(res, 200, full(await store.updateAttempt(t.id, { override })));
+          }
+          if (!m[2] && method === 'DELETE') {
+            await store.deleteAttempt(t.id);
             return send(res, 200, { ok: true });
           }
         }

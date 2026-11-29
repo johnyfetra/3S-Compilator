@@ -28,6 +28,12 @@
   <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.4 3.5 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-exam" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.5h4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.9 3.9M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7c1.9 0 3.6-.6 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -42,6 +48,7 @@
   <div class="topbar-actions">
     <span id="userBadge" class="user-badge" hidden></span>
     <a class="btn btn-ghost" href="./"><svg class="icon"><use href="#i-code"/></svg><span class="label">Compilateur</span></a>
+    <button id="examsBtn" class="btn btn-ghost" type="button" hidden><svg class="icon"><use href="#i-exam"/></svg><span class="label">Épreuves</span></button>
     <button id="statsBtn" class="btn btn-ghost" type="button" hidden><svg class="icon"><use href="#i-chart"/></svg><span class="label">Statistiques</span></button>
     <button id="studentsBtn" class="btn btn-ghost" type="button" hidden><svg class="icon"><use href="#i-users"/></svg><span class="label">Élèves</span></button>
     <button id="teachersBtn" class="btn btn-ghost" type="button" hidden><svg class="icon"><use href="#i-users"/></svg><span class="label">Professeurs</span></button>
@@ -64,7 +71,7 @@
       <input id="loginUser" name="username" autocomplete="username" required>
     </label>
     <label class="field">Mot de passe
-      <input id="loginPass" name="password" type="password" autocomplete="current-password" required>
+      <span class="password-field"><input id="loginPass" name="password" type="password" autocomplete="current-password" required><button class="btn btn-icon password-toggle" type="button" data-toggle-password aria-label="Afficher le mot de passe" title="Afficher le mot de passe"><svg class="icon"><use href="#i-eye"/></svg></button></span>
     </label>
     <p id="loginError" class="form-error" hidden></p>
     <button class="btn btn-primary btn-block" type="submit">Se connecter</button>
@@ -119,6 +126,61 @@
   </section>
 </main>
 
+<!-- Épreuves : sujet PDF découpé en exercices, copies corrigées automatiquement -->
+<main id="examsView" class="dash" hidden>
+  <section class="dash-list pane exams-list">
+    <div class="exams-head">
+      <h2>Épreuves</h2>
+      <div class="spacer"></div>
+      <label class="btn btn-primary btn-small" for="pdfInput"><svg class="icon"><use href="#i-upload"/></svg><span>Importer un sujet PDF</span></label>
+      <input id="pdfInput" type="file" accept="application/pdf,.pdf" hidden>
+      <button id="newExamBtn" class="btn btn-ghost btn-small" type="button"><svg class="icon"><use href="#i-plus"/></svg><span class="label">Sans PDF</span></button>
+    </div>
+    <p class="dialog-note">Importez le sujet en PDF : il est découpé en exercices, puis attribué à la classe et au professeur. Les élèves le passent depuis la page « Épreuves » du compilateur.</p>
+    <div class="table-wrap">
+      <table class="subs">
+        <thead><tr><th>Épreuve</th><th>Classe</th><th>Copies</th><th>Moyenne</th></tr></thead>
+        <tbody id="examsBody"></tbody>
+      </table>
+      <p id="examsEmpty" class="files-empty" hidden>Aucune épreuve pour le moment.</p>
+    </div>
+  </section>
+
+  <section class="dash-detail pane exam-detail">
+    <div id="examEmpty" class="detail-empty"><p>Sélectionnez une épreuve pour voir les copies.</p></div>
+    <div id="examBody" hidden>
+      <div class="pane-head detail-head">
+        <div class="detail-title">
+          <img id="eLangIcon" src="" alt="" width="22" height="22">
+          <div><strong id="eTitle"></strong><small id="eMeta"></small></div>
+        </div>
+        <div class="spacer"></div>
+        <label class="field-inline" title="Barème de la note finale">
+          <select id="eScale" aria-label="Barème"></select>
+        </label>
+        <button id="eToggle" class="btn btn-ghost btn-small" type="button"></button>
+        <button id="eEdit" class="btn btn-icon" type="button" title="Modifier l'épreuve" aria-label="Modifier l'épreuve"><svg class="icon"><use href="#i-edit"/></svg></button>
+        <button id="eDelete" class="btn btn-icon" type="button" title="Supprimer l'épreuve" aria-label="Supprimer l'épreuve"><svg class="icon"><use href="#i-trash"/></svg></button>
+      </div>
+      <div class="exam-detail-body">
+        <div class="stats">
+          <div class="stat"><strong id="eCount">0</strong><span>copies remises</span></div>
+          <div class="stat"><strong id="eAverage">-</strong><span>moyenne</span></div>
+          <div class="stat"><strong id="eMissing">0</strong><span>élèves sans copie</span></div>
+        </div>
+        <div class="table-wrap">
+          <table class="subs">
+            <thead><tr><th>Élève</th><th>Remise le</th><th>Correction</th><th>Note</th></tr></thead>
+            <tbody id="attemptsBody"></tbody>
+          </table>
+          <p id="attemptsEmpty" class="files-empty" hidden>Aucune copie remise pour le moment.</p>
+        </div>
+        <p id="eMissingNames" class="muted"></p>
+      </div>
+    </div>
+  </section>
+</main>
+
 <dialog id="settingsDialog" class="dialog">
   <form id="settingsForm" method="dialog">
     <div class="dialog-head"><h2>Classes et bimestres</h2></div>
@@ -152,7 +214,7 @@
       <label class="field">Nom affiché<input id="tName" required maxlength="80" autocomplete="off"></label>
       <label class="field">Identifiant<input id="tUser" required maxlength="32" pattern="[A-Za-z0-9._\-]{3,32}" autocomplete="off"></label>
     </div>
-    <label class="field"><span id="tPassLabel">Mot de passe (8 caractères minimum)</span><input id="tPass" type="password" minlength="8" maxlength="200" autocomplete="new-password"></label>
+    <label class="field"><span id="tPassLabel">Mot de passe (8 caractères minimum)</span><span class="password-field"><input id="tPass" type="password" minlength="8" maxlength="200" autocomplete="new-password"><button class="btn btn-icon password-toggle" type="button" data-toggle-password aria-label="Afficher le mot de passe" title="Afficher le mot de passe"><svg class="icon"><use href="#i-eye"/></svg></button></span></label>
     <fieldset class="class-picks"><legend>Classes</legend><div id="tClasses"></div></fieldset>
     <p id="teacherError" class="form-error" hidden></p>
     <div class="dialog-actions">
@@ -187,8 +249,60 @@
   <div id="statsBody" class="stats-body"></div>
 </dialog>
 
+<dialog id="examDialog" class="dialog">
+  <form id="examForm">
+    <div class="dialog-head"><h2 id="examFormTitle">Nouvelle épreuve</h2></div>
+    <p id="examFormNote" class="dialog-note"></p>
+    <label class="field">Titre<input id="xTitle" required maxlength="120" autocomplete="off"></label>
+    <div class="field-row-3">
+      <label class="field">Type<select id="xKind"><option>Devoir</option><option>DS</option><option>Examen</option></select></label>
+      <label class="field">Classe<select id="xClass" required></select></label>
+      <label class="field">Langage<select id="xLang" required></select></label>
+    </div>
+    <div class="field-row-3">
+      <label class="field" id="xTeacherField">Professeur<select id="xTeacher"></select></label>
+      <label class="field">Note sur<select id="xScale"></select></label>
+      <label class="check"><input id="xOpen" type="checkbox" checked> Ouverte aux élèves</label>
+    </div>
+    <label class="field">Consignes affichées à l'élève avant de commencer (une par ligne)<textarea id="xInstructions" rows="5" maxlength="5000"></textarea></label>
+    <h3 class="exam-list-title">Exercices</h3>
+    <div id="xExercises" class="exercises-scroll"></div>
+    <button id="xAddExercise" class="btn btn-ghost btn-small" type="button" style="margin-top:8px"><svg class="icon"><use href="#i-plus"/></svg><span>Ajouter un exercice</span></button>
+    <p id="examError" class="form-error" hidden></p>
+    <div class="dialog-actions">
+      <button id="examCancel" class="btn btn-ghost" type="button">Annuler</button>
+      <button class="btn btn-primary" type="submit" id="examSubmit">Enregistrer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="attemptDialog" class="dialog">
+  <div class="dialog-head">
+    <div>
+      <h2 id="aStudent"></h2>
+      <p id="aMeta" class="dialog-note"></p>
+    </div>
+    <div class="spacer"></div>
+    <span id="aTotal" class="attempt-total"></span>
+    <form method="dialog"><button class="btn btn-icon" value="close" aria-label="Fermer"><svg class="icon"><use href="#i-close"/></svg></button></form>
+  </div>
+  <div class="attempt-body">
+    <p id="aStatus" class="form-error" hidden></p>
+    <p id="aComment"></p>
+    <div id="aExercises"></div>
+    <label class="field">Commentaire de l'enseignant<textarea id="aTeacherComment" class="attempt-comment" rows="2" maxlength="2000"></textarea></label>
+  </div>
+  <div class="dialog-actions">
+    <button id="aDelete" class="btn btn-ghost" type="button" title="L'élève pourra repasser l'épreuve"><svg class="icon"><use href="#i-trash"/></svg><span>Supprimer la copie</span></button>
+    <button id="aRegrade" class="btn btn-ghost" type="button"><svg class="icon"><use href="#i-refresh"/></svg><span>Relancer la correction</span></button>
+    <div class="spacer"></div>
+    <button id="aSave" class="btn btn-primary" type="button">Enregistrer les notes</button>
+  </div>
+</dialog>
+
 <div id="toast" class="toast" role="status" hidden></div>
 
+<script src="js/exam-parse.js"></script>
 <script type="module" src="js/admin.js"></script>
 </body>
 </html>

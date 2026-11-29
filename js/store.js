@@ -98,6 +98,11 @@ export const api = {
     return { id: created.id, token: created.editToken };
   },
 
+  // Épreuves (côté élève) : liste de la classe, sujet, remise définitive de la copie.
+  assessments: (className, studentId) => request('assessments?' + new URLSearchParams({ className, studentId })),
+  assessment: (id) => request(`assessments/${encodeURIComponent(id)}`),
+  submitAttempt: (id, body) => request(`assessments/${encodeURIComponent(id)}/submit`, { method: 'POST', body }),
+
   login: (username, password) => request('admin/login', { method: 'POST', body: { username, password } }),
   logout: () => request('admin/logout', { method: 'POST', body: {} }),
   me: () => request('admin/me'),
@@ -114,4 +119,13 @@ export const api = {
   createTeacher: (t) => request('admin/teachers', { method: 'POST', body: t }),
   updateTeacher: (id, t) => request(`admin/teachers/${encodeURIComponent(id)}`, { method: 'PUT', body: t }),
   deleteTeacher: (id) => request(`admin/teachers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminAssessments: () => request('admin/assessments'),
+  createAssessment: (a) => request('admin/assessments', { method: 'POST', body: a }),
+  getAssessment: (id) => request(`admin/assessments/${encodeURIComponent(id)}`),
+  updateAssessment: (id, a) => request(`admin/assessments/${encodeURIComponent(id)}`, { method: 'PUT', body: a }),
+  deleteAssessment: (id) => request(`admin/assessments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getAttempt: (id) => request(`admin/attempts/${encodeURIComponent(id)}`),
+  updateAttempt: (id, body) => request(`admin/attempts/${encodeURIComponent(id)}`, { method: 'PUT', body }),
+  regrade: (id) => request(`admin/attempts/${encodeURIComponent(id)}/grade`, { method: 'POST', body: {} }),
+  deleteAttempt: (id) => request(`admin/attempts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

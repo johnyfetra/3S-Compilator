@@ -39,6 +39,8 @@
   <symbol id="i-collapse-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 4.5v15M8.5 9.5 11 12l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 4h-4v4M16 4h4v4M8 20h-4v-4M16 20h4v-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-exam" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
 </svg>
@@ -55,6 +57,12 @@
     <button id="filesBtn" class="btn btn-ghost" type="button">
       <svg class="icon"><use href="#i-folder"/></svg><span class="label">Mes programmes</span>
     </button>
+    <button id="importBtn" class="btn btn-ghost" type="button" title="Importer une copie d'un fichier" hidden>
+      <svg class="icon"><use href="#i-import"/></svg><span class="label">Importer</span>
+    </button>
+    <a id="examLink" class="btn btn-secondary" href="epreuve" title="Passer un devoir, un DS ou un examen">
+      <svg class="icon"><use href="#i-exam"/></svg><span class="label">Épreuves</span>
+    </a>
     <a id="adminLink" class="btn btn-icon" href="admin" title="Connexion à l'espace enseignant" aria-label="Connexion à l'espace enseignant">
       <svg class="icon"><use href="#i-user"/></svg>
     </a>
@@ -95,6 +103,10 @@
         <button id="saveBtn" class="btn btn-icon" type="button" title="Enregistrer (Ctrl+S)" aria-label="Enregistrer">
           <svg class="icon"><use href="#i-save"/></svg>
         </button>
+        <span class="sym-group" role="group" aria-label="Insérer un symbole">
+          <button class="btn btn-ghost btn-small sym-btn" type="button" data-insert="{" title="Insérer {   (Mac : ⌥ + ( )" aria-label="Insérer une accolade ouvrante">{</button>
+          <button class="btn btn-ghost btn-small sym-btn" type="button" data-insert="}" title="Insérer }   (Mac : ⌥ + ) )" aria-label="Insérer une accolade fermante">}</button>
+        </span>
         <button id="stepBtn" class="btn btn-secondary" type="button" title="Exécuter ligne par ligne et voir les variables">
           <svg class="icon"><use href="#i-step"/></svg><span class="label">Pas à pas</span>
         </button>

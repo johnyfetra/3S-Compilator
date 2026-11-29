@@ -2,7 +2,7 @@
 // Stockage des devoirs et des réglages.
 //   - FileStore : un fichier JSON (développement, ou serveur de l'école sans base de données).
 //   - PgStore   : PostgreSQL, choisi automatiquement si DATABASE_URL est défini (Vercel, production).
-// Les deux exposent exactement les mêmes méthodes (réglages, devoirs, professeurs, élèves).
+// Les deux exposent exactement les mêmes méthodes (réglages, devoirs, professeurs, élèves, épreuves, copies).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -46,7 +46,7 @@ class FileStore {
       return JSON.parse(fs.readFileSync(this.file, 'utf8'));
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
-      return { settings: DEFAULT_SETTINGS, submissions: [], teachers: [], students: [] };
+      return { settings: DEFAULT_SETTINGS, submissions: [], teachers: [], students: [], assessments: [], attempts: [] };
     }
   }
 
@@ -202,6 +202,82 @@ class FileStore {
       return db.students.length < before;
     });
   }
+
+  // ---- Épreuves (devoir, DS, examen) découpées en exercices, et copies des élèves
+  async listAssessments() {
+    return (this.read().assessments || []).slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getAssessment(id) {
+    return (this.read().assessments || []).find((x) => x.id === id) || null;
+  }
+
+  createAssessment(data) {
+    return this.mutate((db) => {
+      db.assessments = db.assessments || [];
+      const a = { id: newId(), ...data, createdAt: new Date().toISOString() };
+      db.assessments.push(a);
+      return a;
+    });
+  }
+
+  updateAssessment(id, data) {
+    return this.mutate((db) => {
+      const a = (db.assessments || []).find((x) => x.id === id);
+      if (!a) return null;
+      Object.assign(a, data);
+      return a;
+    });
+  }
+
+  // Les copies de l'épreuve sont supprimées avec elle.
+  deleteAssessment(id) {
+    return this.mutate((db) => {
+      const before = (db.assessments || []).length;
+      db.assessments = (db.assessments || []).filter((x) => x.id !== id);
+      db.attempts = (db.attempts || []).filter((x) => x.assessmentId !== id);
+      return db.assessments.length < before;
+    });
+  }
+
+  async listAttempts(filter) {
+    return (this.read().attempts || [])
+      .filter((x) => (!filter.assessmentId || x.assessmentId === filter.assessmentId) && (!filter.studentId || x.studentId === filter.studentId))
+      .sort((a, b) => a.student.localeCompare(b.student, 'fr'));
+  }
+
+  async getAttempt(id) {
+    return (this.read().attempts || []).find((x) => x.id === id) || null;
+  }
+
+  // null : l'élève a déjà remis sa copie (une seule copie par élève et par épreuve).
+  createAttempt(data) {
+    return this.mutate((db) => {
+      db.attempts = db.attempts || [];
+      if (db.attempts.some((x) => x.assessmentId === data.assessmentId && x.studentId === data.studentId)) return null;
+      const t = { id: newId(), ...data, override: null, submittedAt: new Date().toISOString() };
+      db.attempts.push(t);
+      return t;
+    });
+  }
+
+  // patch : { grade } et/ou { override }
+  updateAttempt(id, patch) {
+    return this.mutate((db) => {
+      const t = (db.attempts || []).find((x) => x.id === id);
+      if (!t) return null;
+      Object.assign(t, patch);
+      return t;
+    });
+  }
+
+  deleteAttempt(id) {
+    return this.mutate((db) => {
+      const before = (db.attempts || []).length;
+      db.attempts = (db.attempts || []).filter((x) => x.id !== id);
+      return db.attempts.length < before;
+    });
+  }
 }
 
 class PgStore {
@@ -257,9 +333,34 @@ class PgStore {
           session_version int NOT NULL DEFAULT 1,
           created_at timestamptz NOT NULL DEFAULT now()
         )`;
+        await sql`CREATE TABLE IF NOT EXISTS assessments (
+          id uuid PRIMARY KEY,
+          title text NOT NULL,
+          kind text NOT NULL,
+          class_name text NOT NULL,
+          teacher_id uuid,
+          lang text NOT NULL,
+          scale int NOT NULL,
+          instructions text NOT NULL DEFAULT '',
+          exercises jsonb NOT NULL,
+          open boolean NOT NULL DEFAULT true,
+          created_at timestamptz NOT NULL DEFAULT now()
+        )`;
+        await sql`CREATE TABLE IF NOT EXISTS attempts (
+          id uuid PRIMARY KEY,
+          assessment_id uuid NOT NULL REFERENCES assessments (id) ON DELETE CASCADE,
+          student_id uuid NOT NULL,
+          student text NOT NULL,
+          class_name text NOT NULL,
+          answers jsonb NOT NULL,
+          grade jsonb,
+          override jsonb,
+          submitted_at timestamptz NOT NULL DEFAULT now(),
+          UNIQUE (assessment_id, student_id)
+        )`;
         // RLS sans règle = tables fermées à l'API publique de Supabase (clé anon) ;
         // le serveur se connecte en propriétaire des tables et n'est pas concerné.
-        for (const table of ['settings', 'submissions', 'teachers', 'students']) {
+        for (const table of ['settings', 'submissions', 'teachers', 'students', 'assessments', 'attempts']) {
           await sql`ALTER TABLE ${sql(table)} ENABLE ROW LEVEL SECURITY`;
         }
       })();
@@ -432,6 +533,95 @@ class PgStore {
   async deleteStudent(id) {
     await this.init();
     const r = await this.sql`DELETE FROM students WHERE id = ${id}`;
+    return r.count > 0;
+  }
+
+  static assessment(r) {
+    return {
+      id: r.id, title: r.title, kind: r.kind, className: r.class_name, teacherId: r.teacher_id, lang: r.lang,
+      scale: r.scale, instructions: r.instructions, exercises: r.exercises, open: r.open, createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+
+  async listAssessments() {
+    await this.init();
+    return (await this.sql`SELECT * FROM assessments ORDER BY created_at DESC`).map(PgStore.assessment);
+  }
+
+  async getAssessment(id) {
+    await this.init();
+    const [r] = await this.sql`SELECT * FROM assessments WHERE id = ${id}`;
+    return r ? PgStore.assessment(r) : null;
+  }
+
+  async createAssessment(d) {
+    await this.init();
+    const sql = this.sql;
+    const [r] = await sql`INSERT INTO assessments (id, title, kind, class_name, teacher_id, lang, scale, instructions, exercises, open)
+      VALUES (${newId()}, ${d.title}, ${d.kind}, ${d.className}, ${d.teacherId}, ${d.lang}, ${d.scale}, ${d.instructions}, ${sql.json(d.exercises)}, ${d.open})
+      RETURNING *`;
+    return PgStore.assessment(r);
+  }
+
+  async updateAssessment(id, d) {
+    await this.init();
+    const sql = this.sql;
+    const [r] = await sql`UPDATE assessments SET title = ${d.title}, kind = ${d.kind}, class_name = ${d.className}, teacher_id = ${d.teacherId},
+      lang = ${d.lang}, scale = ${d.scale}, instructions = ${d.instructions}, exercises = ${sql.json(d.exercises)}, open = ${d.open}
+      WHERE id = ${id} RETURNING *`;
+    return r ? PgStore.assessment(r) : null;
+  }
+
+  async deleteAssessment(id) {
+    await this.init();
+    const r = await this.sql`DELETE FROM assessments WHERE id = ${id}`;
+    return r.count > 0;
+  }
+
+  static attempt(r) {
+    return {
+      id: r.id, assessmentId: r.assessment_id, studentId: r.student_id, student: r.student, className: r.class_name,
+      answers: r.answers, grade: r.grade, override: r.override, submittedAt: new Date(r.submitted_at).toISOString(),
+    };
+  }
+
+  async listAttempts(f) {
+    await this.init();
+    const sql = this.sql;
+    const rows = await sql`SELECT * FROM attempts WHERE true
+      ${f.assessmentId ? sql`AND assessment_id = ${f.assessmentId}` : sql``}
+      ${f.studentId ? sql`AND student_id = ${f.studentId}` : sql``}`;
+    return rows.map(PgStore.attempt).sort((a, b) => a.student.localeCompare(b.student, 'fr'));
+  }
+
+  async getAttempt(id) {
+    await this.init();
+    const [r] = await this.sql`SELECT * FROM attempts WHERE id = ${id}`;
+    return r ? PgStore.attempt(r) : null;
+  }
+
+  async createAttempt(d) {
+    await this.init();
+    const sql = this.sql;
+    const [r] = await sql`INSERT INTO attempts (id, assessment_id, student_id, student, class_name, answers, grade)
+      VALUES (${newId()}, ${d.assessmentId}, ${d.studentId}, ${d.student}, ${d.className}, ${sql.json(d.answers)}, ${sql.json(d.grade)})
+      ON CONFLICT (assessment_id, student_id) DO NOTHING RETURNING *`;
+    return r ? PgStore.attempt(r) : null;
+  }
+
+  async updateAttempt(id, patch) {
+    await this.init();
+    const sql = this.sql;
+    const [r] = await sql`UPDATE attempts SET
+      grade = ${'grade' in patch ? sql.json(patch.grade) : sql`grade`},
+      override = ${'override' in patch ? (patch.override ? sql.json(patch.override) : null) : sql`override`}
+      WHERE id = ${id} RETURNING *`;
+    return r ? PgStore.attempt(r) : null;
+  }
+
+  async deleteAttempt(id) {
+    await this.init();
+    const r = await this.sql`DELETE FROM attempts WHERE id = ${id}`;
     return r.count > 0;
   }
 }

@@ -138,6 +138,12 @@ class MonacoEditor {
   setReadOnly(readOnly) { this.editor.updateOptions({ readOnly }); }
   focus() { this.editor.focus(); }
 
+  // Comme une frappe au clavier : fermeture automatique et indentation de Monaco s'appliquent.
+  insert(text) {
+    this.editor.focus();
+    this.editor.trigger('keyboard', 'type', { text });
+  }
+
   // kind : 'current' (prochaine ligne en pas à pas) ou 'error'
   mark(line, kind) {
     if (!line) { this.decorations.clear(); return; }
@@ -171,6 +177,11 @@ class PlainEditor {
   setTheme() {}
   setReadOnly(readOnly) { this.area.readOnly = readOnly; }
   focus() { this.area.focus(); }
+
+  insert(text) {
+    this.area.focus();
+    document.execCommand('insertText', false, text);
+  }
 
   mark(line) {
     if (!line) return;

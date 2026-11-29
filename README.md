@@ -74,6 +74,14 @@ tables PostgreSQL (rien n'est lisible avec la clé publique de Supabase).
 3. Coller cette adresse dans `DATABASE_URL` (fichier `.env` en local, variables du projet sur Vercel).
 4. Relancer `npm start` : les tables `settings`, `submissions` et `teachers` sont créées automatiquement.
 
+## Épreuves (devoir, DS, examen) et correction automatique
+
+1. **Enseignant** (`/admin` → « Épreuves ») : « Importer un sujet PDF ». Le PDF est lu dans le navigateur (pdf.js) et découpé en exercices sur les titres « Exercice 1 », « Exercice 2 »… La classe (nom cité dans le sujet), le professeur de cette classe et le langage sont devinés ; tout reste modifiable avant d'enregistrer (titre, type, note sur 10/15/20…, consignes, énoncés).
+2. **Élève** (`/epreuve`, bouton « Épreuves » du compilateur) : classe, nom, épreuve, page de consignes, puis un exercice à la fois (sujet en haut, programme et résultat en bas), « Précédent » / « Suivant ». Les réponses sont gardées sur l'appareil. « Remettre ma copie » demande confirmation : une seule copie par élève, non modifiable ensuite.
+3. **Correction** : à la remise, Claude note chaque exercice sur 10 en lisant le code ligne par ligne (correct / acceptable / incorrect, avec un commentaire), en tenant compte de la dernière sortie du programme, avec bienveillance. La note finale est la moyenne ramenée au barème de l'épreuve ; changer le barème recalcule les notes. L'enseignant voit chaque copie, peut remplacer une note, relancer la correction ou supprimer la copie (l'élève peut alors repasser l'épreuve).
+
+Variable d'environnement : `ANTHROPIC_API_KEY` (sans elle, les copies restent « À corriger » et peuvent être notées à la main). `ANTHROPIC_MODEL` optionnel (par défaut `claude-opus-5-5`). Un professeur ne voit que les épreuves qui lui sont attribuées.
+
 ## Tests
 
 ```bash
@@ -102,7 +110,8 @@ js/workers/                Un worker par moteur, même protocole (voir shared.js
 vendor/                    acorn et JSCPP (fichiers locaux, licences incluses)
 sw.js                      Cache hors ligne
 tests/                     Tests node:test (moteurs et API)
-electron/main.js           Version bureau (plus tard)
+server/app.js              Serveur HTTP (fichiers + API) partagé par npm start et la version bureau
+electron/                  Version bureau : main.js (serveur local intégré), splash.html (écran de chargement)
 ```
 
 **Ajouter un langage** : une entrée dans `js/languages.js`, un worker dans `js/workers/`
@@ -120,7 +129,7 @@ longueur de la sortie. L'interface rejoue cette trace : on peut donc avancer **e
   variables locales. Premier chargement d'environ 12 Mo.
 - La saisie dans la console (input, prompt, LIRE, cin, scanf, fgets) demande les en-têtes
   COOP/COEP envoyés par `npm start`, Vercel et Electron (pas par `python3 -m http.server`).
-- Python et PHP demandent internet au premier lancement, puis restent en cache.
+- Site web : Python et PHP demandent internet au premier lancement, puis restent en cache.
 
 ## Déploiement (Vercel)
 
@@ -136,9 +145,30 @@ Penser à changer `VERSION` dans `sw.js` à chaque mise en ligne.
 
 ## Version bureau
 
-`electron/main.js` sert les fichiers via un protocole `app://`. Electron 23 et suivants ne
-fonctionnent plus sur Windows 7 et 8 : pour ces postes, il faudrait figer Electron 22 (qui ne
-reçoit plus de correctifs de sécurité).
+Éditeur autonome (Windows et Mac), sans compte ni espace enseignant : les programmes sont de
+simples fichiers du PC. Menu **Fichier** : Nouveau (Ctrl+N), Ouvrir (Ctrl+O), Importer (copie
+d'un fichier), Enregistrer (Ctrl+S, réécrit le fichier ouvert), Exporter (Ctrl+Maj+S, enregistrer
+sous). Aucune connexion n'est nécessaire, même au premier lancement : Monaco, Pyodide et php-wasm
+(PHP 8.4) sont embarqués dans l'installeur.
+
+```bash
+npm run electron   # lancer en développement
+npm run dist:win   # installeur Windows unique (64 et 32 bits) : dist/3S Compilator Setup <version>.exe
+npm run dist:mac   # Mac Apple Silicon (M1 et suivants) : dist/3S Compilator-<version>-arm64.dmg
+```
+
+- Electron est figé en **22.3.27**, dernière version compatible Windows 7, 8 et 32 bits.
+  Elle ne reçoit plus de correctifs de sécurité : l'application n'ouvre que ses propres pages
+  (tout autre lien part dans le navigateur) et son serveur n'écoute que sur `127.0.0.1:47800`.
+- Vieux PC : accélération graphique désactivée, une seule instance, écran de chargement au démarrage.
+- Fichiers : le processus principal ne lit et n'écrit que des fichiers choisis par l'utilisateur
+  dans une boîte de dialogue (`electron/preload.js` expose seulement `open`, `save`, `onMenu`).
+  Pas d'API : aucune donnée envoyée ni gardée par l'application.
+- Moteurs embarqués : les adresses du CDN sont redirigées vers `resources/offline/`
+  (`OFFLINE` dans `electron/main.js`, cohérence vérifiée par `tests/offline.test.js`).
+  Pour changer une version : la changer dans le code du site **et** dans les devDependencies.
+- Installeurs non signés : Windows affiche « éditeur inconnu » ; sur Mac, clic droit > Ouvrir
+  au premier lancement.
 
 ## Licences des dépendances
 

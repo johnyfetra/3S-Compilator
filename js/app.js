@@ -9,9 +9,11 @@ import { initTheme, editorTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
 const store = new LocalStore();
+// Version bureau (electron/preload.js) : fichiers du PC, sans compte ni envoi à l'enseignant.
+const desktop = window.desktop || null;
 
 // ---------------------------------------------------------------- État
-// Un brouillon par langage : { code, fileId, name, savedCode }
+// Un brouillon par langage : { code, fileId, filePath, name, savedCode } (filePath : version bureau)
 // student = { id, name, className } : choisi une fois, proposé aux enregistrements suivants.
 const saved = prefs.load();
 const state = {
@@ -86,7 +88,7 @@ function updateFileTab() {
   const d = draft();
   $('fileName').textContent = d.name;
   $('fileIcon').src = `assets/icons/${state.lang}.svg`;
-  $('dirtyDot').hidden = !d.fileId || d.code === d.savedCode;
+  $('dirtyDot').hidden = !(d.fileId || d.filePath) || d.code === d.savedCode;
 }
 
 function setBusy(busy) {
@@ -196,6 +198,7 @@ const stepper = new Stepper({
 let settingsCache = null;
 
 async function save() {
+  if (desktop) return fileAction(() => saveToDisk(false));
   syncDraft();
   const d = draft();
   const file = d.fileId ? await store.get(d.fileId) : null;
@@ -298,23 +301,29 @@ async function writeFile({ title, studentId, student, className }) {
   }
 }
 
-// Nouvel exercice : fichier vide, enregistré ensuite comme un nouvel envoi (classe, élève, nom).
-async function newExercise() {
+// Deux demandes de suite si le travail en cours n'est pas enregistré : évite de le perdre par erreur.
+let pendingDiscard = null;
+function confirmDiscard(action) {
   syncDraft();
   const d = draft();
-  const btn = $('newBtn');
-  const unsaved = d.fileId ? d.code !== d.savedCode : Boolean(d.code.trim()) && d.code !== byId[state.lang].sample;
-  // Deux clics si le travail en cours n'est pas enregistré : évite de le perdre par erreur.
-  if (unsaved && !btn.dataset.confirm) {
-    btn.dataset.confirm = '1';
-    toast('Exercice non enregistré : cliquez encore sur « Nouveau » pour l\'abandonner.');
-    setTimeout(() => { delete btn.dataset.confirm; }, 4000);
-    return;
+  const unsaved = (d.fileId || d.filePath) ? d.code !== d.savedCode : Boolean(d.code.trim()) && d.code !== byId[state.lang].sample;
+  if (!unsaved || pendingDiscard === action) {
+    pendingDiscard = null;
+    return true;
   }
-  delete btn.dataset.confirm;
+  pendingDiscard = action;
+  toast(`Travail non enregistré : refaites « ${action} » pour l'abandonner.`);
+  setTimeout(() => { if (pendingDiscard === action) pendingDiscard = null; }, 4000);
+  return false;
+}
+
+// Nouvel exercice : fichier vide, enregistré ensuite comme un nouvel envoi (classe, élève, nom).
+async function newExercise() {
+  if (!confirmDiscard('Nouveau')) return;
+  const d = draft();
   stepper.close();
   const n = (await store.list()).filter((f) => f.lang === state.lang).length + 1;
-  Object.assign(d, { code: '', fileId: null, name: withExtension(`exercice-${n}`), savedCode: null });
+  Object.assign(d, { code: '', fileId: null, filePath: null, name: withExtension(`exercice-${n}`), savedCode: null });
   loadDraft();
   persist();
   if (editor) editor.focus();
@@ -400,7 +409,74 @@ async function openFile(id) {
   persist();
 }
 
+// ---------------------------------------------------------------- Fichiers du PC (version bureau)
+// Une seule boîte de dialogue à la fois (Ctrl+S peut arriver du menu et du clavier).
+let fileBusy = false;
+async function fileAction(fn) {
+  if (fileBusy) return;
+  fileBusy = true;
+  try {
+    await fn();
+  } catch (e) {
+    toast(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+  } finally {
+    fileBusy = false;
+  }
+}
+
+// saveAs : « Exporter » (choisir un autre emplacement), sinon réécrit le fichier ouvert.
+async function saveToDisk(saveAs) {
+  syncDraft();
+  const d = draft();
+  const r = await desktop.save({ path: saveAs ? null : d.filePath, name: d.name, content: d.code });
+  if (!r) return;
+  Object.assign(d, { filePath: r.path, name: r.name, savedCode: d.code, fileId: null });
+  updateFileTab();
+  persist();
+  toast(`« ${r.name} » enregistré`);
+}
+
+const langOfFile = (name) => {
+  const ext = name.split('.').pop().toLowerCase();
+  const l = LANGUAGES.find((x) => x.file.endsWith(`.${ext}`));
+  return l ? l.id : state.lang;
+};
+
+// linked : Ctrl+S réécrit ce fichier (Ouvrir) ; sinon copie à enregistrer ailleurs (Importer).
+async function openFromDisk(linked) {
+  if (!confirmDiscard(linked ? 'Ouvrir' : 'Importer')) return;
+  const f = await desktop.open();
+  if (!f) return;
+  const lang = langOfFile(f.name);
+  if (state.lang !== lang) switchLanguage(lang);
+  stepper.close();
+  Object.assign(draft(), { code: f.content, fileId: null, filePath: linked ? f.path : null, name: f.name, savedCode: linked ? f.content : null });
+  loadDraft();
+  persist();
+  toast(linked ? `« ${f.name} » ouvert` : `« ${f.name} » importé : Ctrl+S pour l'enregistrer`);
+}
+
+function setupDesktop() {
+  $('adminLink').hidden = true;
+  $('examLink').hidden = true;
+  $('filesBtn').querySelector('.label').textContent = 'Ouvrir';
+  $('filesBtn').title = 'Ouvrir un fichier (Ctrl+O)';
+  $('importBtn').hidden = false;
+  $('downloadBtn').title = 'Exporter : enregistrer sous (Ctrl+Maj+S)';
+  $('downloadBtn').setAttribute('aria-label', 'Exporter');
+  $('importBtn').addEventListener('click', () => fileAction(() => openFromDisk(false)));
+  const actions = {
+    new: newExercise,
+    open: () => fileAction(() => openFromDisk(true)),
+    import: () => fileAction(() => openFromDisk(false)),
+    save,
+    export: download,
+  };
+  desktop.onMenu((action) => actions[action] && actions[action]());
+}
+
 function download() {
+  if (desktop) return fileAction(() => saveToDisk(true));
   syncDraft();
   const d = draft();
   const url = URL.createObjectURL(new Blob([d.code], { type: 'text/plain;charset=utf-8' }));
@@ -414,13 +490,14 @@ function download() {
 function resetSample() {
   stepper.close();
   const l = byId[state.lang];
-  Object.assign(draft(), { code: l.sample, fileId: null, name: l.file, savedCode: null });
+  Object.assign(draft(), { code: l.sample, fileId: null, filePath: null, name: l.file, savedCode: null });
   loadDraft();
   persist();
 }
 
 // ---------------------------------------------------------------- Événements
 function bind() {
+  if (desktop) setupDesktop();
   $('langRail').addEventListener('click', (e) => {
     const b = e.target.closest('.lang-btn');
     if (b) switchLanguage(b.dataset.lang);
@@ -433,7 +510,12 @@ function bind() {
   $('newBtn').addEventListener('click', newExercise);
   $('saveBtn').addEventListener('click', save);
   $('downloadBtn').addEventListener('click', download);
-  $('filesBtn').addEventListener('click', showFiles);
+  // Boutons { } : l'accolade est difficile à trouver sur certains claviers (Mac AZERTY : ⌥ + parenthèse).
+  $('editorPane').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-insert]');
+    if (b && editor) editor.insert(b.dataset.insert);
+  });
+  $('filesBtn').addEventListener('click', () => (desktop ? fileAction(() => openFromDisk(true)) : showFiles()));
   // Un clic dans la console remet le curseur dans la saisie en cours.
   $('console').addEventListener('click', () => { if (!getSelection().toString()) output.focusPrompt(); });
 

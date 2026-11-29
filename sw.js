@@ -1,9 +1,9 @@
 // Service worker : l'application et les moteurs (Monaco, Pyodide, PHP) restent disponibles hors ligne
 // après une première visite. Changer VERSION à chaque mise en ligne pour rafraîchir le cache.
-const VERSION = '3s-v10';
+const VERSION = '3s-v12';
 const SHELL = [
-  './', 'css/style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/admin.js', 'js/theme.js', 'js/languages.js', 'js/editor.js', 'js/output.js', 'js/runner.js', 'js/stepper.js', 'js/store.js',
+  './', 'epreuve', 'css/style.css', 'manifest.webmanifest',
+  'js/app.js', 'js/admin.js', 'js/exam.js', 'js/exam-parse.js', 'js/theme.js', 'js/languages.js', 'js/editor.js', 'js/output.js', 'js/runner.js', 'js/stepper.js', 'js/store.js',
   'js/engines/pseudocode.js', 'js/engines/js-instrument.js',
   'js/workers/shared.js', 'js/workers/javascript.js', 'js/workers/python.js', 'js/workers/php.js',
   'js/workers/cpp.js', 'js/workers/pseudocode.js',

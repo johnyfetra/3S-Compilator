@@ -1,4 +1,5 @@
-// Espace enseignant : connexion, liste des exercices filtrée, lecture du code, élèves, réglages.
+// Espace enseignant : connexion, liste des exercices filtrée, lecture du code, élèves, réglages,
+// épreuves (sujet PDF découpé en exercices) et copies corrigées automatiquement.
 import { byId, LANGUAGES } from './languages.js';
 import { createEditor } from './editor.js';
 import { api } from './store.js';
@@ -22,10 +23,15 @@ function toast(text) {
 
 const fmtDate = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
 
+let tab = 'subs'; // 'subs' : exercices rendus ; 'exams' : épreuves
+
 function show(view) {
   const isSuper = view === 'dash' && me && me.role === 'superadmin';
   $('loginView').hidden = view !== 'login';
-  $('dashView').hidden = view !== 'dash';
+  $('dashView').hidden = view !== 'dash' || tab !== 'subs';
+  $('examsView').hidden = view !== 'dash' || tab !== 'exams';
+  $('examsBtn').hidden = view !== 'dash';
+  $('examsBtn').querySelector('.label').textContent = tab === 'exams' ? 'Exercices rendus' : 'Épreuves';
   $('logoutBtn').hidden = view !== 'dash';
   $('userBadge').hidden = view !== 'dash';
   $('studentsBtn').hidden = view !== 'dash';
@@ -43,6 +49,23 @@ function fillOptions(select, items, label) {
 }
 
 // ---------------------------------------------------------------- Connexion
+// Bouton œil : afficher ou masquer le mot de passe tapé.
+function showPassword(b, show) {
+  const label = show ? 'Masquer le mot de passe' : 'Afficher le mot de passe';
+  b.parentElement.querySelector('input').type = show ? 'text' : 'password';
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.querySelector('use').setAttribute('href', show ? '#i-eye-off' : '#i-eye');
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-toggle-password]');
+  if (!b) return;
+  const input = b.parentElement.querySelector('input');
+  showPassword(b, input.type === 'password');
+  input.focus();
+});
+
 async function start() {
   initTheme($('themeBtn'), () => editor && editor.setTheme(editorTheme()));
   try {
@@ -65,6 +88,7 @@ $('loginForm').addEventListener('submit', async (e) => {
   try {
     await api.login($('loginUser').value.trim(), $('loginPass').value);
     $('loginPass').value = '';
+    resetPasswordToggles();
     await openDashboard();
   } catch (err) {
     showLoginError(err.message);
@@ -77,6 +101,10 @@ $('logoutBtn').addEventListener('click', async () => {
   me = null;
   $('detailBody').hidden = true;
   $('detailEmpty').hidden = false;
+  currentExam = null;
+  teachers = null;
+  $('examBody').hidden = true;
+  $('examEmpty').hidden = false;
   show('login');
 });
 
@@ -544,8 +572,13 @@ $('rosterForm').addEventListener('submit', async (e) => {
 // ---------------------------------------------------------------- Professeurs (super admin)
 let editing = null; // professeur en cours de modification
 
+function resetPasswordToggles() {
+  for (const b of document.querySelectorAll('[data-toggle-password]')) showPassword(b, false);
+}
+
 function resetTeacherForm() {
   editing = null;
+  resetPasswordToggles();
   $('teacherForm').reset();
   $('teacherFormTitle').textContent = 'Ajouter un professeur';
   $('teacherSubmit').textContent = 'Ajouter';
@@ -673,6 +706,456 @@ $('teacherForm').addEventListener('submit', async (e) => {
   } catch (err) {
     $('teacherError').textContent = err.message;
     $('teacherError').hidden = false;
+  }
+});
+
+// ---------------------------------------------------------------- Épreuves
+const SCALES = [10, 15, 20, 30, 40, 100];
+// Une consigne par ligne (affichées en liste numérotée). La remise définitive et la correction
+// automatique sont rappelées d'office à l'élève sur la page des consignes.
+const DEFAULT_INSTRUCTIONS = `Lisez attentivement chaque exercice avant de commencer.
+Écrivez votre programme dans la zone de code, puis cliquez sur « Exécuter » pour vérifier le résultat.
+Passez d'un exercice à l'autre avec « Précédent » et « Suivant », ou avec les numéros en haut : votre travail est gardé.
+Quand tout est terminé, cliquez sur « Remettre ma copie ».`;
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+
+let exams = [];
+let currentExam = null; // épreuve affichée, avec ses copies
+let currentAttempt = null;
+let editingExam = null; // épreuve en cours de modification (null : création)
+let teachers = null; // super admin : liste des professeurs, pour l'attribution
+
+const fmtScore = (x, scale) => (x === null || x === undefined ? '-' : `${String(x).replace('.', ',')} / ${scale}`);
+const STATUS = { done: 'Corrigée', pending: 'À corriger', error: 'Erreur' };
+
+$('examsBtn').addEventListener('click', () => {
+  tab = tab === 'exams' ? 'subs' : 'exams';
+  show('dash');
+  if (tab === 'exams') refreshExams();
+});
+
+async function refreshExams() {
+  try {
+    if (me.role === 'superadmin' && !teachers) teachers = await api.teachers();
+    exams = await api.adminAssessments();
+  } catch (e) {
+    if (e.status === 401) { show('login'); return; }
+    toast(e.message);
+    return;
+  }
+  const body = $('examsBody');
+  body.textContent = '';
+  $('examsEmpty').hidden = exams.length > 0;
+  for (const a of exams) {
+    const tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    tr.dataset.id = a.id;
+    if (currentExam && currentExam.id === a.id) tr.classList.add('selected');
+    const title = document.createElement('td');
+    title.className = 'prog';
+    const img = document.createElement('img');
+    img.src = `assets/icons/${a.lang}.svg`;
+    img.alt = '';
+    img.width = 16;
+    img.height = 16;
+    const span = document.createElement('span');
+    span.textContent = `${a.kind} · ${a.title}`;
+    title.append(img, span);
+    if (!a.open) title.appendChild(el('span', 'Fermée', 'status-pill')).dataset.kind = 'closed';
+    tr.append(title, el('td', a.className), el('td', String(a.attempts)), el('td', fmtScore(a.average, a.scale)));
+    tr.addEventListener('click', () => selectExam(a.id));
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') selectExam(a.id); });
+    body.appendChild(tr);
+  }
+}
+
+async function selectExam(id) {
+  try {
+    currentExam = await api.getAssessment(id);
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  const a = currentExam;
+  for (const tr of $('examsBody').children) tr.classList.toggle('selected', tr.dataset.id === id);
+  $('examEmpty').hidden = true;
+  $('examBody').hidden = false;
+  $('eLangIcon').src = `assets/icons/${a.lang}.svg`;
+  $('eTitle').textContent = `${a.kind} · ${a.title}`;
+  const teacher = teachers && a.teacherId ? teachers.find((t) => t.id === a.teacherId) : null;
+  $('eMeta').textContent = [a.className, `${a.exercises.length} exercice${a.exercises.length > 1 ? 's' : ''}`, byId[a.lang] ? byId[a.lang].name : a.lang,
+    teacher ? teacher.name : (a.teacherId && me.role !== 'superadmin' ? me.name : ''), `créée le ${fmtDate(a.createdAt)}`].filter(Boolean).join(' · ');
+  const scale = $('eScale');
+  scale.textContent = '';
+  for (const n of SCALES) scale.add(new Option(`Note sur ${n}`, n, false, n === a.scale));
+  $('eToggle').textContent = a.open ? 'Fermer aux élèves' : 'Ouvrir aux élèves';
+  delete $('eDelete').dataset.confirm;
+  $('eDelete').classList.remove('btn-danger');
+
+  const graded = a.attempts.filter((t) => t.score !== null);
+  $('eCount').textContent = a.attempts.length;
+  $('eAverage').textContent = graded.length ? fmtScore(Math.round((graded.reduce((x, t) => x + t.score, 0) / graded.length) * 100) / 100, a.scale) : '-';
+  const done = new Set(a.attempts.map((t) => t.studentId));
+  const missing = roster.filter((st) => st.className === a.className && !done.has(st.id));
+  $('eMissing').textContent = missing.length;
+  $('eMissingNames').textContent = missing.length ? `Pas encore remis : ${missing.map((st) => st.name).join(', ')}.` : '';
+
+  const body = $('attemptsBody');
+  body.textContent = '';
+  $('attemptsEmpty').hidden = a.attempts.length > 0;
+  for (const t of a.attempts) {
+    const tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    const status = el('td');
+    // Copie notée entièrement à la main (correction automatique absente ou en échec) : c'est corrigé.
+    const kind = t.status !== 'done' && t.score !== null ? 'done' : t.status;
+    status.appendChild(el('span', kind === t.status ? STATUS[t.status] || t.status : 'Notée par l\'enseignant', 'status-pill')).dataset.kind = kind;
+    const score = el('td', fmtScore(t.score, a.scale) + (t.overridden ? ' ✎' : ''), 'score');
+    tr.append(el('td', t.student), el('td', fmtDate(t.submittedAt)), status, score);
+    tr.addEventListener('click', () => openAttempt(t.id));
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') openAttempt(t.id); });
+    body.appendChild(tr);
+  }
+}
+
+// Mise à jour rapide (barème, ouverture) : on renvoie l'épreuve complète avec le champ changé.
+async function patchExam(change) {
+  const a = currentExam;
+  try {
+    await api.updateAssessment(a.id, { ...a, ...change });
+    await selectExam(a.id);
+    refreshExams();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+$('eScale').addEventListener('change', () => patchExam({ scale: Number($('eScale').value) }));
+$('eToggle').addEventListener('click', () => patchExam({ open: !currentExam.open }));
+$('eEdit').addEventListener('click', () => openExamForm(currentExam));
+$('eDelete').addEventListener('click', async () => {
+  const btn = $('eDelete');
+  // Deux clics : l'épreuve et toutes ses copies sont supprimées.
+  if (!btn.dataset.confirm) {
+    btn.dataset.confirm = '1';
+    btn.classList.add('btn-danger');
+    btn.title = 'Cliquer encore pour supprimer l\'épreuve et toutes ses copies';
+    return;
+  }
+  try {
+    await api.deleteAssessment(currentExam.id);
+    currentExam = null;
+    $('examBody').hidden = true;
+    $('examEmpty').hidden = false;
+    toast('Épreuve supprimée');
+    refreshExams();
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+// ---- Lecture du PDF dans le navigateur (pdf.js) : lignes de texte par page.
+async function pdfPages(file) {
+  const pdfjs = await import(`${PDFJS}pdf.min.mjs`);
+  // Worker venu du CDN : démarré via un petit module blob (même principe que Monaco).
+  if (!pdfjs.GlobalWorkerOptions.workerPort) {
+    const src = URL.createObjectURL(new Blob([`import '${PDFJS}pdf.worker.min.mjs';`], { type: 'text/javascript' }));
+    pdfjs.GlobalWorkerOptions.workerPort = new Worker(src, { type: 'module' });
+  }
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const { items } = await (await doc.getPage(p)).getTextContent();
+    // Morceaux de texte regroupés par ligne (même hauteur), puis lus de gauche à droite.
+    // Les PDF exportés par Chrome découpent souvent le texte lettre par lettre : on recolle les
+    // morceaux et on n'ajoute une espace que s'il y a un vrai blanc entre eux.
+    const lines = [];
+    for (const it of items) {
+      const size = Math.abs(it.transform[3]) || 10;
+      // Glyphe sans correspondance Unicode : texte vide ou caractère privé (U+E000…U+F8FF).
+      // shortcut: un tel glyphe seul et étroit est lu comme un trait d'union (cas des PDF de Chrome) ; à revoir si d'autres PDF perdent des signes.
+      const known = it.str.replace(/[\uE000-\uF8FF]/g, '');
+      const str = known || (it.width > 0 && it.width < size * 0.6 ? '-' : '');
+      if (!str) continue;
+      const y = it.transform[5];
+      const x = it.transform[4];
+      let line = lines.find((l) => Math.abs(l.y - y) <= Math.max(2, size * 0.5));
+      if (!line) lines.push(line = { y, parts: [] });
+      line.parts.push({ x, end: x + it.width, size, str });
+    }
+    lines.sort((a, b) => b.y - a.y);
+    pages.push(lines.map((l) => {
+      let text = '';
+      let end = null;
+      for (const q of l.parts.sort((a, b) => a.x - b.x)) {
+        if (end !== null && q.x - end > q.size * 0.25 && !/\s$/.test(text) && !/^\s/.test(q.str)) text += ' ';
+        text += q.str;
+        end = q.end;
+      }
+      return text;
+    }));
+  }
+  const meta = await doc.getMetadata().catch(() => null);
+  return { pages, title: meta && meta.info && meta.info.Title ? String(meta.info.Title).trim() : '' };
+}
+
+$('pdfInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  toast('Lecture du PDF…');
+  let pdf;
+  try {
+    pdf = await pdfPages(file);
+  } catch (err) {
+    toast(`PDF illisible : ${err.message}`);
+    return;
+  }
+  const text = pdf.pages.flat().join('\n');
+  if (!text.trim()) { toast('Ce PDF ne contient pas de texte (document scanné ?) : saisissez les exercices à la main.'); }
+  const { exercises, preamble } = window.ExamParse.splitExercises(pdf.pages);
+  const classes = myClasses();
+  const className = window.ExamParse.guessClass(text, classes) || ($('fClass').value || classes[0] || '');
+  openExamForm(null, {
+    title: pdf.title || preamble.find((l) => l.length > 8) || file.name.replace(/\.pdf$/i, ''),
+    className,
+    lang: window.ExamParse.guessLang(text),
+    exercises: text.trim() ? exercises : [{ title: 'Exercice 1', statement: '' }],
+  }, `${exercises.length} exercice${exercises.length > 1 ? 's' : ''} trouvé${exercises.length > 1 ? 's' : ''} dans « ${file.name} ». Vérifiez le découpage, la classe et le professeur, puis enregistrez.`);
+});
+$('newExamBtn').addEventListener('click', () => openExamForm(null, { exercises: [{ title: 'Exercice 1', statement: '' }] }, ''));
+
+function exerciseRow(ex, i) {
+  const box = el('div', undefined, 'exercise-edit');
+  const head = el('div', undefined, 'exercise-edit-head');
+  const title = document.createElement('input');
+  title.value = ex.title || `Exercice ${i + 1}`;
+  title.maxLength = 120;
+  title.required = true;
+  title.setAttribute('aria-label', 'Titre de l\'exercice');
+  title.className = 'x-title';
+  const del = rosterButton('trash', 'Retirer cet exercice', () => {
+    if ($('xExercises').children.length > 1) box.remove();
+  });
+  head.append(title, del);
+  const statement = document.createElement('textarea');
+  statement.rows = 3;
+  statement.maxLength = 8000;
+  statement.required = true;
+  statement.value = ex.statement || '';
+  statement.className = 'x-statement';
+  statement.setAttribute('aria-label', 'Énoncé');
+  box.append(head, statement);
+  return box;
+}
+
+// Professeurs proposés : ceux de la classe choisie (le seul est choisi d'office).
+function fillTeachers(selected) {
+  const select = $('xTeacher');
+  select.textContent = '';
+  if (me.role !== 'superadmin') return;
+  const cls = $('xClass').value;
+  const list = teachers.filter((t) => t.classes.includes(cls));
+  select.add(new Option(list.length ? 'Aucun (super admin)' : 'Aucun professeur pour cette classe', ''));
+  for (const t of list) select.add(new Option(t.name, t.id, false, t.id === selected));
+  if (!selected && list.length === 1) select.value = list[0].id;
+}
+
+async function openExamForm(existing, draft = {}, note = '') {
+  if (me.role === 'superadmin' && !teachers) {
+    try { teachers = await api.teachers(); } catch (e) { teachers = []; }
+  }
+  editingExam = existing;
+  const a = existing || { kind: 'Devoir', scale: 20, open: true, instructions: DEFAULT_INSTRUCTIONS, lang: 'javascript', ...draft };
+  $('examFormTitle').textContent = existing ? 'Modifier l\'épreuve' : 'Nouvelle épreuve';
+  $('examFormNote').textContent = note || (existing && existing.attempts.length ? 'Des copies ont déjà été remises : changer les exercices ne modifie pas les réponses déjà reçues.' : '');
+  $('xTitle').value = a.title || '';
+  $('xKind').value = a.kind;
+  fillOptions($('xClass'), myClasses(), 'Choisir une classe');
+  $('xClass').value = a.className || '';
+  const langs = $('xLang');
+  langs.textContent = '';
+  for (const l of LANGUAGES) langs.add(new Option(l.name, l.id, false, l.id === a.lang));
+  const scale = $('xScale');
+  scale.textContent = '';
+  for (const n of SCALES) scale.add(new Option(String(n), n, false, n === a.scale));
+  $('xTeacherField').hidden = me.role !== 'superadmin';
+  if (me.role === 'superadmin') fillTeachers(a.teacherId);
+  $('xOpen').checked = a.open !== false;
+  $('xInstructions').value = a.instructions || '';
+  const box = $('xExercises');
+  box.textContent = '';
+  a.exercises.forEach((ex, i) => box.appendChild(exerciseRow(ex, i)));
+  $('examError').hidden = true;
+  $('examDialog').showModal();
+  $('xTitle').focus();
+}
+
+$('xClass').addEventListener('change', () => fillTeachers(''));
+$('xAddExercise').addEventListener('click', () => {
+  const box = $('xExercises');
+  const row = exerciseRow({}, box.children.length);
+  box.appendChild(row);
+  row.querySelector('textarea').focus();
+});
+$('examCancel').addEventListener('click', () => $('examDialog').close());
+
+$('examForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    title: $('xTitle').value.trim(),
+    kind: $('xKind').value,
+    className: $('xClass').value,
+    teacherId: $('xTeacher').value || null,
+    lang: $('xLang').value,
+    scale: Number($('xScale').value),
+    open: $('xOpen').checked,
+    instructions: $('xInstructions').value.trim(),
+    exercises: [...$('xExercises').children].map((row) => ({
+      title: row.querySelector('.x-title').value.trim(),
+      statement: row.querySelector('.x-statement').value.trim(),
+    })),
+  };
+  try {
+    const saved = editingExam ? await api.updateAssessment(editingExam.id, body) : await api.createAssessment(body);
+    $('examDialog').close();
+    toast(editingExam ? 'Épreuve modifiée' : `Épreuve créée pour la classe ${saved.className}`);
+    await refreshExams();
+    selectExam(saved.id);
+  } catch (err) {
+    $('examError').textContent = err.message;
+    $('examError').hidden = false;
+  }
+});
+
+// ---- Copie d'un élève : code ligne par ligne avec l'avis de la correction, notes modifiables.
+const VERDICT = { correct: 'Correct', acceptable: 'Acceptable', incorrect: 'Incorrect' };
+const WORKS = { oui: 'Fonctionne', partiellement: 'Fonctionne en partie', non: 'Ne fonctionne pas' };
+
+function renderAttempt(t) {
+  currentAttempt = t;
+  const a = t.assessment;
+  const g = t.grade || {};
+  $('aStudent').textContent = `${t.student} · ${t.className}`;
+  $('aMeta').textContent = `${a.kind} · ${a.title} · remise le ${fmtDate(t.submittedAt)}${g.gradedAt ? ` · corrigée le ${fmtDate(g.gradedAt)}` : ''}`;
+  $('aTotal').textContent = fmtScore(t.score, a.scale);
+  $('aStatus').hidden = g.status === 'done';
+  $('aStatus').textContent = g.status === 'error' ? `Correction automatique impossible : ${g.error}` : (g.error || 'Correction automatique pas encore faite : relancez-la ou notez à la main.');
+  $('aComment').textContent = g.comment || '';
+  $('aComment').hidden = !g.comment;
+  $('aTeacherComment').value = (t.override && t.override.comment) || '';
+  delete $('aDelete').dataset.confirm;
+  $('aDelete').classList.remove('btn-danger');
+  $('aDelete').querySelector('span').textContent = 'Supprimer la copie';
+
+  const box = $('aExercises');
+  box.textContent = '';
+  a.exercises.forEach((ex, i) => {
+    const answer = t.answers[i] || { code: '', output: '' };
+    const r = g.status === 'done' && g.exercises ? g.exercises[i] : null;
+    const manual = t.override && t.override.scores ? t.override.scores[i] : null;
+    const card = el('section', undefined, 'attempt-ex');
+    const head = el('div', undefined, 'attempt-ex-head');
+    head.appendChild(el('strong', ex.title));
+    if (r) head.appendChild(el('span', WORKS[r.works] || r.works, `verdict verdict-${r.works === 'oui' ? 'correct' : r.works === 'non' ? 'incorrect' : 'acceptable'}`));
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = '10';
+    input.step = '0.5';
+    input.className = 'a-score';
+    input.value = typeof manual === 'number' ? String(manual) : '';
+    input.placeholder = r ? String(r.score) : '-';
+    input.title = 'Note de l\'exercice sur 10 (vide : note de la correction automatique)';
+    input.setAttribute('aria-label', `Note de ${ex.title} sur 10`);
+    const label = el('span', '/ 10', 'muted');
+    head.append(input, label);
+    card.appendChild(head);
+    card.appendChild(el('p', ex.statement, 'statement'));
+    if (r && r.comment) card.appendChild(el('p', r.comment));
+
+    const lines = answer.code.split('\n');
+    if (!answer.code.trim()) card.appendChild(el('p', 'Aucune réponse.', 'muted'));
+    else {
+      const notes = new Map((r ? r.lines : []).map((l) => [l.line, l]));
+      const table = el('table', undefined, 'code-review');
+      const tbody = table.appendChild(el('tbody'));
+      lines.forEach((src, k) => {
+        const n = notes.get(k + 1);
+        const tr = el('tr');
+        if (n) tr.dataset.verdict = n.verdict;
+        const note = el('td', undefined, 'note');
+        if (n) {
+          note.appendChild(el('span', VERDICT[n.verdict], `verdict verdict-${n.verdict}`));
+          if (n.comment) note.append(' · ' + n.comment);
+        }
+        tr.append(el('td', String(k + 1), 'n'), el('td', src, 'src'), note);
+        tbody.appendChild(tr);
+      });
+      card.appendChild(table);
+    }
+    const out = document.createElement('details');
+    out.appendChild(el('summary', answer.output ? 'Dernière sortie du programme' : 'Programme jamais exécuté par l\'élève'));
+    if (answer.output) out.appendChild(el('pre', answer.output));
+    card.appendChild(out);
+    box.appendChild(card);
+  });
+}
+
+async function openAttempt(id) {
+  try {
+    renderAttempt(await api.getAttempt(id));
+    $('attemptDialog').showModal();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+$('aSave').addEventListener('click', async () => {
+  const scores = [...$('aExercises').querySelectorAll('.a-score')].map((i) => (i.value === '' ? null : Number(i.value)));
+  try {
+    renderAttempt(await api.updateAttempt(currentAttempt.id, { scores, comment: $('aTeacherComment').value.trim() }));
+    toast('Notes enregistrées');
+    selectExam(currentExam.id);
+    refreshExams();
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+$('aRegrade').addEventListener('click', async () => {
+  const btn = $('aRegrade');
+  btn.disabled = true;
+  btn.querySelector('span').textContent = 'Correction en cours…';
+  try {
+    renderAttempt(await api.regrade(currentAttempt.id));
+    selectExam(currentExam.id);
+    refreshExams();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    btn.disabled = false;
+    btn.querySelector('span').textContent = 'Relancer la correction';
+  }
+});
+
+$('aDelete').addEventListener('click', async () => {
+  const btn = $('aDelete');
+  // Deux clics : la copie est supprimée et l'élève peut repasser l'épreuve.
+  if (!btn.dataset.confirm) {
+    btn.dataset.confirm = '1';
+    btn.classList.add('btn-danger');
+    btn.querySelector('span').textContent = 'Confirmer la suppression';
+    return;
+  }
+  try {
+    await api.deleteAttempt(currentAttempt.id);
+    $('attemptDialog').close();
+    toast('Copie supprimée : l\'élève peut repasser l\'épreuve');
+    selectExam(currentExam.id);
+    refreshExams();
+  } catch (e) {
+    toast(e.message);
   }
 });
 
