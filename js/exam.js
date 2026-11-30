@@ -9,6 +9,8 @@ import { prefs, api } from './store.js';
 import { initTheme, editorTheme } from './theme.js';
 
 const $ = (id) => document.getElementById(id);
+// Version bureau (electron/preload.js) : brouillons écrits sur le disque à chaque ligne.
+const desktop = window.desktop || null;
 const output = new Output($('console'));
 let editor = null;
 let exam = null; // { assessment, student, answers: [{ code, output }], index }
@@ -22,7 +24,7 @@ function toast(text) {
 }
 
 function show(view) {
-  for (const v of ['pickView', 'introView', 'examView', 'doneView']) $(v).hidden = v !== view;
+  for (const v of ['pickView', 'introView', 'examView', 'doneView', 'resultView']) $(v).hidden = v !== view;
   $('backLink').hidden = view === 'examView';
 }
 
@@ -102,7 +104,7 @@ async function loadExams() {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'exam-item';
-    b.disabled = a.submitted;
+    b.disabled = a.submitted && !a.corrected;
     const img = document.createElement('img');
     img.src = `assets/icons/${a.lang}.svg`;
     img.alt = '';
@@ -118,11 +120,11 @@ async function loadExams() {
     b.append(img, meta);
     if (a.submitted) {
       const badge = document.createElement('span');
-      badge.className = 'badge-sent';
-      badge.textContent = 'Copie remise';
+      badge.className = a.corrected ? 'badge-corrected' : 'badge-sent';
+      badge.textContent = a.corrected ? 'Voir ma correction' : 'Copie remise';
       b.appendChild(badge);
     }
-    b.addEventListener('click', () => openIntro(a.id, student));
+    b.addEventListener('click', () => (a.corrected ? openResult(a.id, student) : openIntro(a.id, student)));
     li.appendChild(b);
     list.appendChild(li);
   }
@@ -131,22 +133,33 @@ async function loadExams() {
 // ---------------------------------------------------------------- 2. Consignes
 const draftKey = (a, s) => `3s:exam:${a.id}:${s.id}`;
 
-function loadDraft(a, s) {
-  try {
-    return JSON.parse(localStorage.getItem(draftKey(a, s))) || null;
-  } catch (e) {
-    return null;
-  }
+// Brouillon : dans le navigateur, et en plus dans un fichier sur le disque en version bureau
+// (survit à une coupure de courant). Le plus récent des deux est repris.
+async function loadDraft(a, s) {
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(draftKey(a, s))); } catch (e) { /* stockage indisponible */ }
+  const disk = desktop ? await desktop.loadDraft(draftKey(a, s)).catch(() => null) : null;
+  if (!local || (disk && (disk.savedAt || 0) > (local.savedAt || 0))) return disk || local;
+  return local;
 }
 
 function saveDraft() {
   if (!exam) return;
-  try {
-    localStorage.setItem(draftKey(exam.assessment, exam.student), JSON.stringify({ answers: exam.answers, index: exam.index }));
-    $('saved').textContent = 'Enregistré sur cet appareil';
-  } catch (e) {
-    $('saved').textContent = 'Stockage indisponible : ne fermez pas la page';
+  clearTimeout(saveTimer);
+  const key = draftKey(exam.assessment, exam.student);
+  const draft = { answers: exam.answers, index: exam.index, savedAt: Date.now() };
+  let ok = true;
+  try { localStorage.setItem(key, JSON.stringify(draft)); } catch (e) { ok = false; }
+  if (desktop) {
+    desktop.saveDraft(key, draft).then(() => { $('saved').textContent = 'Enregistré sur ce PC'; })
+      .catch(() => { $('saved').textContent = 'Enregistrement sur le disque impossible'; });
   }
+  $('saved').textContent = ok ? 'Enregistré sur cet appareil' : 'Stockage indisponible : ne fermez pas la page';
+}
+
+function clearDraft(a, s) {
+  try { localStorage.removeItem(draftKey(a, s)); } catch (e) { /* stockage indisponible */ }
+  if (desktop) desktop.clearDraft(draftKey(a, s)).catch(() => {});
 }
 
 function renderMeta(a, student) {
@@ -200,7 +213,7 @@ async function openIntro(id, student) {
     pickError(e.message);
     return;
   }
-  const draft = loadDraft(a, student);
+  const draft = await loadDraft(a, student);
   exam = {
     assessment: a,
     student,
@@ -292,11 +305,14 @@ async function startExam() {
       theme: editorTheme(),
       onChange: () => {
         const was = hasCode(exam.index);
+        const lines = exam.answers[exam.index].code.split('\n').length;
         syncAnswer();
         if (was !== hasCode(exam.index)) renderNav();
+        // Enregistrement à chaque nouvelle ligne (Entrée), sinon peu après la dernière frappe.
+        if (exam.answers[exam.index].code.split('\n').length !== lines) { saveDraft(); return; }
         $('saved').textContent = 'Enregistrement…';
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(saveDraft, 400);
+        saveTimer = setTimeout(saveDraft, 300);
       },
       onRun: execute,
       onSave: saveDraft,
@@ -400,7 +416,7 @@ async function submit() {
     if (e.status === 409) $('confirmBtn').hidden = true;
     return;
   }
-  try { localStorage.removeItem(draftKey(exam.assessment, exam.student)); } catch (e) { /* stockage indisponible */ }
+  clearDraft(exam.assessment, exam.student);
   $('confirmDialog').close();
   $('doneText').textContent = `${exam.assessment.title} : votre copie a bien été remise. Elle est corrigée automatiquement et votre enseignant consultera la correction.`;
   $('studentBadge').hidden = true;
@@ -408,6 +424,70 @@ async function submit() {
   exam = null;
   show('doneView');
 }
+
+// ---------------------------------------------------------------- 5. Correction (publiée par l'enseignant)
+// Le code de l'élève est affiché avec les avis de la correction et les remarques de l'enseignant
+// insérés en commentaires sous les lignes concernées.
+const MARK = { correct: '✔ Correct', acceptable: '~ Acceptable', incorrect: '✘ À revoir' };
+const WORKS = { oui: 'Fonctionne', partiellement: 'Fonctionne en partie', non: 'Ne fonctionne pas' };
+const fmt = (x) => String(x).replace('.', ',');
+let result = null; // { data, index }
+let resultEditor = null;
+
+async function openResult(id, student) {
+  try {
+    result = { data: await api.result(id, student.id), index: 0 };
+  } catch (e) {
+    pickError(e.message);
+    return;
+  }
+  const r = result.data;
+  $('rKind').textContent = r.kind;
+  $('rTitle').textContent = r.title;
+  $('rScore').textContent = r.score === null ? 'Note en attente' : `${fmt(r.score)} / ${r.scale}`;
+  $('rComment').textContent = r.comment;
+  $('rComment').hidden = !r.comment;
+  $('rTeacher').hidden = !r.teacherComment;
+  $('rTeacherText').textContent = r.teacherComment;
+  show('resultView');
+  if (!resultEditor) {
+    resultEditor = await createEditor($('rEditor'), { value: '', language: byId[r.lang].monaco, theme: editorTheme(), onChange() {}, onRun() {}, onSave() {} });
+    resultEditor.setReadOnly(true);
+  }
+  showResultExercise(0);
+}
+
+function showResultExercise(i) {
+  const r = result.data;
+  const ex = r.exercises[i];
+  result.index = i;
+  const nav = $('rNav');
+  nav.textContent = '';
+  r.exercises.forEach((x, k) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ex-pill';
+    b.textContent = String(k + 1);
+    b.setAttribute('aria-current', String(k === i));
+    b.setAttribute('aria-label', x.title);
+    b.addEventListener('click', () => showResultExercise(k));
+    nav.appendChild(b);
+  });
+  $('rExTitle').textContent = ex.title;
+  $('rExScore').textContent = ex.score === null ? '- / 10' : `${fmt(ex.score)} / 10`;
+  $('rExWorks').textContent = ex.works ? WORKS[ex.works] : '';
+  $('rExWorks').dataset.kind = ex.works || '';
+  $('rExText').textContent = ex.statement;
+  $('rExComment').textContent = ex.comment;
+  $('rExComment').hidden = !ex.comment;
+  const notes = [
+    ...ex.lines.map((l) => ({ line: l.line, text: `${MARK[l.verdict]}${l.comment ? ' : ' + l.comment : ''}` })),
+    ...ex.notes.map((n) => ({ line: n.line, text: `✎ Professeur : ${n.text}` })),
+  ];
+  const code = ex.code.trim() ? ex.code : '(pas de réponse)';
+  resultEditor.setValue(window.ExamParse.annotate(code, r.lang, notes), byId[r.lang].monaco);
+}
+
 
 // ---------------------------------------------------------------- Taille des zones
 // Hauteur du sujet et largeur des colonnes réglables à la poignée (ou aux flèches du clavier),
@@ -483,7 +563,7 @@ resizable($('rowSplitter'), {
 applyLayout();
 
 // ---------------------------------------------------------------- Événements
-initTheme($('themeBtn'), () => editor && editor.setTheme(editorTheme()));
+initTheme($('themeBtn'), () => [editor, resultEditor].forEach((e) => e && e.setTheme(editorTheme())));
 $('pClass').addEventListener('change', loadStudents);
 $('pStudent').addEventListener('change', loadExams);
 $('introBack').addEventListener('click', () => { exam = null; show('pickView'); });
@@ -501,6 +581,7 @@ $('confirmForm').addEventListener('submit', (e) => {
   submit();
 });
 $('confirmDialog').addEventListener('close', () => { $('confirmBtn').hidden = false; });
+$('rBack').addEventListener('click', () => { show('pickView'); loadExams(); });
 $('doneBack').addEventListener('click', () => { show('pickView'); loadExams(); });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && exam && !$('examView').hidden) { e.preventDefault(); execute(); }
