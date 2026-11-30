@@ -1,11 +1,17 @@
 // 3S Compilator : version bureau (Electron 22, dernière version compatible Windows 7/8 et 32 bits).
-// Éditeur autonome : pas de compte ni d'espace enseignant, les programmes sont des fichiers du PC
-// (Ouvrir, Importer, Enregistrer, Exporter). Le site est servi par un petit serveur sur 127.0.0.1
-// et les moteurs (Monaco, Pyodide, php-wasm) sont embarqués : aucune connexion, même au premier lancement.
+// Les programmes sont des fichiers du PC (Ouvrir, Importer, Enregistrer, Exporter). Le site est servi
+// par un petit serveur sur 127.0.0.1 et les moteurs (Monaco, Pyodide, php-wasm, pdf.js) sont embarqués :
+// aucune connexion, même au premier lancement.
+// Épreuves : même API que le site, sans compte (l'espace enseignant est ouvert sur le PC), données dans
+// le dossier de l'application ; chaque copie remise est aussi écrite en un seul fichier dans Documents.
 const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createAppServer } = require('../server/app');
+const { createHandler } = require('../api/_lib/api');
+const { FileStore } = require('../api/_lib/store');
+const { createGrader } = require('../api/_lib/grader');
+const { copyText } = require('../js/exam-parse');
 
 // Port fixe : les brouillons (localStorage) et le cache du navigateur sont liés à l'adresse.
 const PORT = 47800;
@@ -18,6 +24,7 @@ const OFFLINE = [
   ['npm/monaco-editor@0.52.2/min/', 'monaco-editor/min/'],
   ['pyodide/v0.29.5/full/', 'pyodide/'],
   ['npm/php-wasm@0.2.0/', 'php-wasm/'],
+  ['npm/pdfjs-dist@4.10.38/build/', 'pdfjs-dist/build/'],
 ];
 // Installé : copiés par electron-builder (extraResources) ; en développement : node_modules.
 const OFFLINE_DIR = app.isPackaged ? path.join(process.resourcesPath, 'offline') : path.join(__dirname, '..', 'node_modules');
@@ -28,15 +35,47 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 let mainWindow = null;
 
-// Pas d'API en version bureau : aucune donnée n'est envoyée ni gardée côté serveur.
-const noApi = (req, res) => {
-  res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify({ error: 'Non disponible dans la version bureau.' }));
-};
+// ---------------------------------------------------------------- Épreuves en local
+const EXT = { javascript: 'js', python: 'py', php: 'php', c: 'c', cpp: 'cpp', pseudocode: 'algo' };
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, '-').trim().slice(0, 80) || 'sans-nom';
+
+// Copie remise : un seul fichier avec tous les exercices, rangé par classe et par épreuve.
+async function writeCopy(store, attempt) {
+  const a = await store.getAssessment(attempt.assessmentId);
+  const dir = path.join(app.getPath('documents'), '3S Compilator', 'Copies', safeName(a.className), safeName(`${a.kind} - ${a.title}`));
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, `${safeName(attempt.student)}.${EXT[a.lang] || 'txt'}`), copyText(a, attempt), 'utf8');
+}
+
+function createApi() {
+  const env = {
+    DESKTOP: '1',
+    // Petite IA locale (Ollama) pour la correction automatique ; modèle changeable par variable d'environnement.
+    OLLAMA_MODEL: process.env.OLLAMA_MODEL || 'qwen2.5-coder:3b',
+    OLLAMA_URL: process.env.OLLAMA_URL || '',
+  };
+  const store = new FileStore(path.join(app.getPath('userData'), 'data', 'db.json'));
+  const createAttempt = store.createAttempt.bind(store);
+  store.createAttempt = async (data) => {
+    const t = await createAttempt(data);
+    if (t) await writeCopy(store, t).catch((e) => console.error('[copie]', e));
+    return t;
+  };
+  const handler = createHandler(env, store, createGrader(env));
+  // Espace enseignant sans mot de passe : seules les pages de l'application peuvent appeler l'API
+  // (une autre page ouverte dans un navigateur du PC, ou un nom de domaine piégé, est refusée).
+  return (req, res) => {
+    if (req.headers.host !== `127.0.0.1:${PORT}` || (req.headers.origin && req.headers.origin !== ORIGIN)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ error: 'Accès refusé.' }));
+    }
+    return handler(req, res);
+  };
+}
 
 function startServer() {
   return new Promise((resolve, reject) => {
-    const server = createAppServer(noApi, { offlineDir: OFFLINE_DIR });
+    const server = createAppServer(createApi(), { offlineDir: OFFLINE_DIR });
     server.once('error', reject);
     server.listen(PORT, '127.0.0.1', resolve);
   });
@@ -79,6 +118,42 @@ ipcMain.handle('file:save', async (event, file) => {
   }
   await fs.writeFile(target, file.content, 'utf8');
   return { path: target, name: path.basename(target) };
+});
+
+// ---------------------------------------------------------------- Brouillons des épreuves
+// Écrits sur le disque à chaque ligne : fichier temporaire, synchronisé, puis renommé
+// (une coupure de courant laisse l'ancienne ou la nouvelle version, jamais un fichier à moitié écrit).
+const DRAFT_KEY = /^3s:exam:[0-9a-f-]{36}:[0-9a-f-]{36}$/;
+const draftFile = (key) => path.join(app.getPath('userData'), 'brouillons', key.replace(/:/g, '_') + '.json');
+
+ipcMain.handle('draft:save', async (event, key, draft) => {
+  if (!fromApp(event) || !DRAFT_KEY.test(key)) return false;
+  const file = draftFile(key);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const fh = await fs.open(file + '.tmp', 'w');
+  try {
+    await fh.writeFile(JSON.stringify(draft), 'utf8');
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  await fs.rename(file + '.tmp', file);
+  return true;
+});
+
+ipcMain.handle('draft:load', async (event, key) => {
+  if (!fromApp(event) || !DRAFT_KEY.test(key)) return null;
+  try {
+    return JSON.parse(await fs.readFile(draftFile(key), 'utf8'));
+  } catch (e) {
+    return null;
+  }
+});
+
+ipcMain.handle('draft:clear', async (event, key) => {
+  if (!fromApp(event) || !DRAFT_KEY.test(key)) return false;
+  await fs.rm(draftFile(key), { force: true });
+  return true;
 });
 
 // Écran de chargement : affiché tout de suite, fermé quand l'application est prête.

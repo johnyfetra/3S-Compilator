@@ -719,6 +719,18 @@ a.btn { text-decoration: none; }
 .callout-danger strong { color: var(--danger); }
 .confirm-dialog .callout { margin-top: 10px; }
 .confirm-dialog .callout span { display: block; }
+.badge-corrected { font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--primary); color: var(--on-primary); }
+.result-head .exam-kind { margin: 0; }
+.result-title { font-size: 17px; }
+.result-comment { color: var(--muted); }
+.exam-view .result-body { padding-top: 12px; }
+.result-exercise { flex: 1; }
+.exam-statement.result-statement { flex: none; max-height: 30%; border-bottom: 1px solid var(--border); }
+.result-statement p + p { margin-top: 6px; font-size: 14px; }
+.status-pill[data-kind="oui"] { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.status-pill[data-kind="partiellement"] { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.status-pill[data-kind="non"] { color: var(--danger); background: var(--danger-soft); }
+.status-pill[data-kind=""] { display: none; }
 .confirm-summary { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
 .confirm-jump { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .confirm-jump .ex-pill { border-color: var(--warning); color: var(--warning); }
@@ -812,6 +824,13 @@ body.resizing-row .editor-host, .exam-view .workspace.resizing .editor-host { po
 .code-review tr[data-verdict="acceptable"] .n { box-shadow: inset 3px 0 var(--warning); }
 .code-review tr[data-verdict="incorrect"] { background: var(--line-error); }
 .code-review tr[data-verdict="incorrect"] .n { box-shadow: inset 3px 0 var(--danger); }
+.code-review .code-line { cursor: pointer; }
+.code-review .code-line:hover .src { background: var(--primary-soft); }
+.code-review .teacher-note td { border-top: 0; background: color-mix(in srgb, var(--brand-red) 8%, transparent); color: var(--text); font: 600 13px/1.5 var(--sans); }
+.code-review .teacher-note .n { color: var(--brand-red); box-shadow: inset 3px 0 var(--brand-red); }
+.code-review .teacher-note .btn-icon { width: 26px; height: 26px; }
+.code-review .teacher-note textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--primary); border-radius: 6px; background: var(--surface); color: var(--text); font: 13px/1.5 var(--sans); resize: vertical; }
+.checks { display: flex; flex-direction: column; gap: 0; }
 .verdict { font-weight: 700; }
 .verdict-correct { color: var(--success); }
 .verdict-acceptable { color: var(--warning); }
