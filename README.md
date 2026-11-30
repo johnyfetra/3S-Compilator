@@ -78,9 +78,16 @@ tables PostgreSQL (rien n'est lisible avec la clé publique de Supabase).
 
 1. **Enseignant** (`/admin` → « Épreuves ») : « Importer un sujet PDF ». Le PDF est lu dans le navigateur (pdf.js) et découpé en exercices sur les titres « Exercice 1 », « Exercice 2 »… La classe (nom cité dans le sujet), le professeur de cette classe et le langage sont devinés ; tout reste modifiable avant d'enregistrer (titre, type, note sur 10/15/20…, consignes, énoncés).
 2. **Élève** (`/epreuve`, bouton « Épreuves » du compilateur) : classe, nom, épreuve, page de consignes, puis un exercice à la fois (sujet en haut, programme et résultat en bas), « Précédent » / « Suivant ». Les réponses sont gardées sur l'appareil. « Remettre ma copie » demande confirmation : une seule copie par élève, non modifiable ensuite.
-3. **Correction** : à la remise, Claude note chaque exercice sur 10 en lisant le code ligne par ligne (correct / acceptable / incorrect, avec un commentaire), en tenant compte de la dernière sortie du programme, avec bienveillance. La note finale est la moyenne ramenée au barème de l'épreuve ; changer le barème recalcule les notes. L'enseignant voit chaque copie, peut remplacer une note, relancer la correction ou supprimer la copie (l'élève peut alors repasser l'épreuve).
+3. **Correction** : à la remise, une IA note chaque exercice sur 10 en lisant le code ligne par ligne (correct / acceptable / à revoir, avec un commentaire), en tenant compte de la dernière sortie du programme, avec bienveillance, quel que soit le langage (JavaScript, Python, PHP, C, C++, Algorithme). La note finale est la moyenne ramenée au barème de l'épreuve ; changer le barème recalcule les notes.
+4. **Correction de l'enseignant** : il voit chaque copie, peut remplacer une note, cliquer sur une ligne du code pour y écrire une remarque, relancer la correction ou supprimer la copie (l'élève peut alors repasser l'épreuve).
+5. **Correction pour l'élève** : quand l'enseignant clique « Publier les corrections », l'élève retrouve sur `/epreuve` (« Voir ma correction ») sa note, les commentaires et son code avec les remarques insérées en commentaires sous les lignes concernées, même si l'épreuve est fermée.
 
-Variable d'environnement : `ANTHROPIC_API_KEY` (sans elle, les copies restent « À corriger » et peuvent être notées à la main). `ANTHROPIC_MODEL` optionnel (par défaut `claude-opus-5-5`). Un professeur ne voit que les épreuves qui lui sont attribuées.
+IA de correction (variables d'environnement) :
+- `ANTHROPIC_API_KEY` : Claude, en ligne (`ANTHROPIC_MODEL` optionnel, par défaut `claude-opus-5-5`) ;
+- sinon `OLLAMA_MODEL` (et `OLLAMA_URL`, par défaut `http://127.0.0.1:11434`) : petite IA **locale**, sans connexion, avec [Ollama](https://ollama.com). Par exemple : `ollama pull qwen2.5-coder:3b`. Plus lente et moins fine que Claude : l'enseignant relit et ajuste les notes.
+- sans aucune des deux, les copies restent « À corriger » et l'enseignant note à la main.
+
+Un professeur ne voit que les épreuves qui lui sont attribuées. Les élèves n'ont pas de mot de passe (ils choisissent leur nom) : un élève peut donc ouvrir la correction d'un camarade de sa classe.
 
 ## Tests
 
@@ -145,11 +152,11 @@ Penser à changer `VERSION` dans `sw.js` à chaque mise en ligne.
 
 ## Version bureau
 
-Éditeur autonome (Windows et Mac), sans compte ni espace enseignant : les programmes sont de
-simples fichiers du PC. Menu **Fichier** : Nouveau (Ctrl+N), Ouvrir (Ctrl+O), Importer (copie
+Éditeur autonome (Windows et Mac), sans compte : les programmes sont de simples fichiers du PC,
+et les épreuves fonctionnent en local (voir plus bas). Menu **Fichier** : Nouveau (Ctrl+N), Ouvrir (Ctrl+O), Importer (copie
 d'un fichier), Enregistrer (Ctrl+S, réécrit le fichier ouvert), Exporter (Ctrl+Maj+S, enregistrer
-sous). Aucune connexion n'est nécessaire, même au premier lancement : Monaco, Pyodide et php-wasm
-(PHP 8.4) sont embarqués dans l'installeur.
+sous). Aucune connexion n'est nécessaire, même au premier lancement : Monaco, Pyodide, php-wasm
+(PHP 8.4) et pdf.js sont embarqués dans l'installeur.
 
 ```bash
 npm run electron   # lancer en développement
@@ -162,13 +169,24 @@ npm run dist:mac   # Mac Apple Silicon (M1 et suivants) : dist/3S Compilator-<ve
   (tout autre lien part dans le navigateur) et son serveur n'écoute que sur `127.0.0.1:47800`.
 - Vieux PC : accélération graphique désactivée, une seule instance, écran de chargement au démarrage.
 - Fichiers : le processus principal ne lit et n'écrit que des fichiers choisis par l'utilisateur
-  dans une boîte de dialogue (`electron/preload.js` expose seulement `open`, `save`, `onMenu`).
-  Pas d'API : aucune donnée envoyée ni gardée par l'application.
+  dans une boîte de dialogue, plus les brouillons et copies des épreuves dans ses propres dossiers
+  (`electron/preload.js` expose `open`, `save`, `onMenu` et les brouillons). L'API des épreuves tourne
+  dans l'application ; rien n'est envoyé sur Internet (sauf si l'IA locale `OLLAMA_URL` est ailleurs).
 - Moteurs embarqués : les adresses du CDN sont redirigées vers `resources/offline/`
   (`OFFLINE` dans `electron/main.js`, cohérence vérifiée par `tests/offline.test.js`).
   Pour changer une version : la changer dans le code du site **et** dans les devDependencies.
 - Installeurs non signés : Windows affiche « éditeur inconnu » ; sur Mac, clic droit > Ouvrir
   au premier lancement.
+
+
+### Épreuves dans la version bureau
+
+Mêmes fonctions que le site, **sans compte** : « Espace enseignant » (icône personne) pour les classes et les élèves (bouton « Élèves »), importer le sujet PDF, ouvrir l'épreuve pour une classe, voir et corriger les copies, publier les corrections. L'élève clique « Épreuves », choisit sa classe et son nom et retrouve les épreuves ouvertes pour sa classe.
+
+- Le travail de l'élève est enregistré sur le disque à chaque nouvelle ligne (et peu après chaque frappe) : rien n'est perdu en cas de coupure de courant, l'épreuve reprend où elle en était.
+- Chaque copie remise est aussi écrite en **un seul fichier** avec tous les exercices : `Documents/3S Compilator/Copies/<classe>/<épreuve>/<élève>.<extension>`.
+- Correction automatique : installer [Ollama](https://ollama.com) sur le PC puis `ollama pull qwen2.5-coder:3b` (environ 2 Go ; autre modèle avec la variable `OLLAMA_MODEL`). Sans Ollama, l'enseignant note à la main.
+- Données (élèves, épreuves, copies) dans le dossier de l'application ; l'espace enseignant n'a pas de mot de passe, il n'est accessible que depuis l'application sur ce PC.
 
 ## Licences des dépendances
 

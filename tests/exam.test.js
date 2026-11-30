@@ -8,8 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHandler } = require('../api/_lib/api.js');
 const { createStore } = require('../api/_lib/store.js');
-const { finalScore, normalize } = require('../api/_lib/grader.js');
-const { splitExercises, guessClass, guessLang } = require('../js/exam-parse.js');
+const { finalScore, normalize, createGrader } = require('../api/_lib/grader.js');
+const { splitExercises, guessClass, guessLang, annotate, copyText } = require('../js/exam-parse.js');
 
 // Lignes telles que l'espace enseignant les reconstitue depuis le PDF (un élément par ligne de texte).
 const PAGE = [
@@ -220,6 +220,101 @@ test('parcours complet : professeurs, super admin et élèves sur un devoir, un 
     await call(`/admin/assessments/${devoir.id}`, { method: 'DELETE', cookie: tice });
     assert.equal((await call(`/admin/attempts/${(await call(`/admin/assessments/${ds.id}`, { cookie: tice })).data.attempts[0].id}`, { cookie: tice })).status, 200);
     assert.equal((await call('/admin/assessments', { cookie: tice })).data.length, 2);
+  } finally {
+    server.close();
+  }
+});
+
+test('remarques insérées en commentaires et copie complète en un seul fichier', () => {
+  assert.equal(annotate('if x:\n    y = 1', 'python', [{ line: 2, text: 'Bien' }]), 'if x:\n    y = 1\n    # Bien');
+  assert.equal(annotate('a();\nb();', 'javascript', [{ line: 1, text: 'un\ndeux' }]), 'a();\n// un\n// deux\nb();');
+  const text = copyText(
+    { kind: 'DS', title: 'Boucles', lang: 'pseudocode', exercises: [{ title: 'Exercice 1', statement: 'Somme.' }, { title: 'Exercice 2', statement: 'Produit.' }] },
+    { student: 'Rasoa', className: 'Terminale', submittedAt: '2026-11-29T10:00:00Z', answers: [{ code: 'ECRIRE(1)' }, { code: '' }] },
+  );
+  assert.match(text, /^\/\/ =+\n\/\/ DS : Boucles\n\/\/ Élève : Rasoa \(Terminale\)/);
+  assert.match(text, /\/\/ ----- Exercice 1 -----\n\/\/ Somme\.\n\nECRIRE\(1\)\n/);
+  assert.match(text, /\/\/ ----- Exercice 2 -----\n\/\/ Produit\.\n\n\/\/ \(pas de réponse\)\n$/);
+});
+
+test('IA locale (Ollama) : réponse au schéma demandé, message clair si absente', async () => {
+  let asked = null;
+  const ollama = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      asked = JSON.parse(body);
+      res.end(JSON.stringify({ message: { content: JSON.stringify({ comment: 'ok', exercises: [{ score: 7, works: 'oui', comment: 'Bien', lines: [{ line: 1, verdict: 'correct', comment: '' }] }] }) } }));
+    });
+  });
+  await new Promise((r) => ollama.listen(0, r));
+  try {
+    const grade = createGrader({ OLLAMA_MODEL: 'qwen2.5-coder:3b', OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}` });
+    const r = await grade({ lang: 'python', exercises: [{ title: 'Exercice 1', statement: 'Affiche 1.' }] }, [{ code: 'print(1)', output: '1\n' }]);
+    assert.deepEqual([r.status, r.exercises[0].score, r.exercises[0].lines.length, r.model], ['done', 7, 1, 'qwen2.5-coder:3b (local)']);
+    assert.equal(asked.model, 'qwen2.5-coder:3b');
+    assert.equal(asked.format.type, 'object');
+    assert.match(asked.messages[1].content, /1 \| print\(1\)/);
+  } finally {
+    ollama.close();
+  }
+  const absent = createGrader({ OLLAMA_MODEL: 'm', OLLAMA_URL: 'http://127.0.0.1:9' });
+  await assert.rejects(absent({ lang: 'c', exercises: [{ title: 'E', statement: 'S' }] }, [{ code: 'int x;', output: '' }]), /IA locale introuvable/);
+  assert.equal(createGrader({}), null);
+});
+
+test('correction publiée : l\'élève voit ses notes, les commentaires et les remarques de l\'enseignant', async () => {
+  const env = { DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), '3s-exam-')), ADMIN_USERNAME: 'chef', ADMIN_PASSWORD: 'motdepasse-chef', SESSION_SECRET: 'secret-de-test-tres-long' };
+  const grader = async (a, answers) => ({ status: 'done', comment: 'Bon travail', exercises: answers.map(() => ({ score: 6, works: 'partiellement', comment: 'Presque', lines: [{ line: 1, verdict: 'acceptable', comment: 'Nom à revoir' }] })) });
+  const server = http.createServer(createHandler(env, createStore(env), grader));
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://localhost:${server.address().port}/api`;
+  const call = (p, { method = 'GET', body, cookie } = {}) => fetch(base + p, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }).then(async (r) => ({ status: r.status, data: await r.json(), cookie: r.headers.get('set-cookie') }));
+  try {
+    const chef = (await call('/admin/login', { method: 'POST', body: { username: 'chef', password: 'motdepasse-chef' } })).cookie.split(';')[0];
+    const [st] = (await call('/admin/students', { method: 'POST', cookie: chef, body: { className: 'Seconde', names: ['Hery'] } })).data;
+    const a = (await call('/admin/assessments', { method: 'POST', cookie: chef, body: { title: 'DS Python', kind: 'DS', className: 'Seconde', lang: 'python', scale: 20, exercises: [{ title: 'Exercice 1', statement: 'Affiche.' }, { title: 'Exercice 2', statement: 'Somme.' }] } })).data;
+    assert.equal(a.published, false);
+    await call(`/assessments/${a.id}/submit`, { method: 'POST', body: { studentId: st.id, answers: [{ code: 'x = 1\nprint(x)', output: '1\n' }, { code: 's = 0', output: '' }] } });
+    const t = (await call(`/admin/assessments/${a.id}`, { cookie: chef })).data.attempts[0];
+
+    // Remarques sur les lignes : une ligne inexistante est ignorée ; une note de l'enseignant remplace celle de l'IA.
+    const saved = await call(`/admin/attempts/${t.id}`, { method: 'PUT', cookie: chef, body: { scores: [null, 8], comment: 'Continue', notes: [[{ line: 2, text: 'Très bien' }, { line: 9, text: 'x' }], []] } });
+    assert.deepEqual(saved.data.override.notes, [[{ line: 2, text: 'Très bien' }], []]);
+    assert.equal(saved.data.score, 14); // (6 + 8) / 20 × 20
+
+    // Avant publication : rien pour l'élève. Après : correction visible, même épreuve fermée.
+    assert.equal((await call(`/assessments/${a.id}/result?studentId=${st.id}`)).status, 404);
+    await call(`/admin/assessments/${a.id}`, { method: 'PUT', cookie: chef, body: { ...a, open: false, published: true } });
+    const list = (await call(`/assessments?className=Seconde&studentId=${st.id}`)).data;
+    assert.deepEqual(list.map((x) => [x.open, x.submitted, x.corrected]), [[false, true, true]]);
+    assert.equal((await call('/assessments?className=Seconde')).data.length, 0); // fermée, et pas d'élève choisi
+    const r = (await call(`/assessments/${a.id}/result?studentId=${st.id}`)).data;
+    assert.deepEqual([r.score, r.scale, r.teacherComment, r.comment], [14, 20, 'Continue', 'Bon travail']);
+    assert.deepEqual(r.exercises.map((x) => x.score), [6, 8]);
+    assert.deepEqual(r.exercises[0].notes, [{ line: 2, text: 'Très bien' }]);
+    assert.equal(r.exercises[0].lines[0].verdict, 'acceptable');
+    assert.equal(r.exercises[0].code, 'x = 1\nprint(x)');
+    assert.equal(r.exercises[0].answers, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test('version bureau : espace enseignant sans compte', async () => {
+  const env = { DESKTOP: '1', DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), '3s-exam-')) };
+  const server = http.createServer(createHandler(env, createStore(env), null));
+  await new Promise((r) => server.listen(0, r));
+  try {
+    const base = `http://localhost:${server.address().port}/api`;
+    const me = await fetch(`${base}/admin/me`).then((r) => r.json());
+    assert.deepEqual([me.role, me.desktop], ['superadmin', true]);
+    const created = await fetch(`${base}/admin/students`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ className: 'Terminale', names: ['Soa'] }) });
+    assert.equal(created.status, 201);
   } finally {
     server.close();
   }

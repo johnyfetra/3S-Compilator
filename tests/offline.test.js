@@ -16,6 +16,7 @@ test('chaque adresse CDN du site est redirigée vers un moteur embarqué de mêm
     monaco: /MONACO_BASE = '([^']+)'/.exec(read('js/editor.js'))[1],
     pyodide: /PYODIDE_URL = '([^']+)'/.exec(read('js/workers/python.js'))[1],
     php: /PHP_URL = '([^']+)'/.exec(read('js/workers/php.js'))[1],
+    pdfjs: /const PDFJS = '([^']+)'/.exec(read('js/admin.js'))[1],
   };
   const prefixes = [...main.matchAll(/\['([^']+)', '([^']+)'\]/g)].map((m) => 'https://cdn.jsdelivr.net/' + m[1]);
   // MONACO_BASE n'a pas de « / » final : les fichiers sont demandés sous `${MONACO_BASE}/vs/...`.
@@ -25,6 +26,7 @@ test('chaque adresse CDN du site est redirigée vers un moteur embarqué de mêm
   assert.ok(used.monaco.includes(`monaco-editor@${dev['monaco-editor']}/`));
   assert.ok(used.pyodide.includes(`/v${dev.pyodide}/`));
   assert.ok(used.php.includes(`php-wasm@${dev['php-wasm']}/`));
+  assert.ok(used.pdfjs.includes(`pdfjs-dist@${dev['pdfjs-dist']}/`));
 });
 
 test('le .wasm de PHP embarqué est celui de la version par défaut de php-wasm', () => {

@@ -159,6 +159,7 @@
           <select id="eScale" aria-label="Barème"></select>
         </label>
         <button id="eToggle" class="btn btn-ghost btn-small" type="button"></button>
+        <button id="ePublish" class="btn btn-ghost btn-small" type="button" title="Les élèves voient leur note, les commentaires et vos remarques dans leur code"></button>
         <button id="eEdit" class="btn btn-icon" type="button" title="Modifier l'épreuve" aria-label="Modifier l'épreuve"><svg class="icon"><use href="#i-edit"/></svg></button>
         <button id="eDelete" class="btn btn-icon" type="button" title="Supprimer l'épreuve" aria-label="Supprimer l'épreuve"><svg class="icon"><use href="#i-trash"/></svg></button>
       </div>
@@ -262,7 +263,8 @@
     <div class="field-row-3">
       <label class="field" id="xTeacherField">Professeur<select id="xTeacher"></select></label>
       <label class="field">Note sur<select id="xScale"></select></label>
-      <label class="check"><input id="xOpen" type="checkbox" checked> Ouverte aux élèves</label>
+      <div class="checks"><label class="check"><input id="xOpen" type="checkbox" checked> Ouverte aux élèves</label>
+      <label class="check"><input id="xPublished" type="checkbox"> Correction visible par les élèves</label></div>
     </div>
     <label class="field">Consignes affichées à l'élève avant de commencer (une par ligne)<textarea id="xInstructions" rows="5" maxlength="5000"></textarea></label>
     <h3 class="exam-list-title">Exercices</h3>
@@ -289,6 +291,7 @@
   <div class="attempt-body">
     <p id="aStatus" class="form-error" hidden></p>
     <p id="aComment"></p>
+    <p class="dialog-note">Cliquez sur une ligne du code pour y ajouter une remarque : une fois la correction publiée, l'élève la voit en commentaire dans son programme.</p>
     <div id="aExercises"></div>
     <label class="field">Commentaire de l'enseignant<textarea id="aTeacherComment" class="attempt-comment" rows="2" maxlength="2000"></textarea></label>
   </div>

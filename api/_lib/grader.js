@@ -1,10 +1,13 @@
 'use strict';
-// Correction automatique d'une copie par Claude : chaque exercice est noté sur 10, ligne par ligne,
+// Correction automatique d'une copie : chaque exercice est noté sur 10, ligne par ligne,
 // avec bienveillance (on récompense le raisonnement, pas seulement le résultat exact).
 // La note finale (sur 10, 15, 20…) est calculée ensuite par finalScore, selon le barème de l'épreuve.
-// Sans ANTHROPIC_API_KEY, la copie reste « à corriger » : l'enseignant relance la correction ou note à la main.
+//   - ANTHROPIC_API_KEY : Claude (en ligne, le plus fiable) ;
+//   - sinon OLLAMA_MODEL : petite IA locale (Ollama, sans connexion ; version bureau par défaut) ;
+//   - sinon pas de correction automatique : la copie reste « à corriger » et l'enseignant note à la main.
 
-const Anthropic = require('@anthropic-ai/sdk');
+const http = require('node:http');
+const https = require('node:https');
 
 const VERDICTS = ['correct', 'acceptable', 'incorrect'];
 const WORKS = ['oui', 'partiellement', 'non'];
@@ -88,16 +91,15 @@ function normalize(result, assessment, answers) {
   });
 }
 
-function createGrader(env = process.env) {
-  if (!env.ANTHROPIC_API_KEY) return null;
+const emptyCopy = (assessment, answers) => ({ status: 'done', gradedAt: new Date().toISOString(), comment: 'Copie vide.', exercises: normalize({}, assessment, answers) });
+
+function claudeGrader(env) {
+  const Anthropic = require('@anthropic-ai/sdk'); // chargé seulement si utilisé (absent du besoin de la version bureau)
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   const model = env.ANTHROPIC_MODEL || 'claude-opus-5-5';
 
   return async function grade(assessment, answers) {
-    // Copie entièrement vide : pas besoin de l'IA.
-    if (!answers.some((a) => a.code.trim())) {
-      return { status: 'done', gradedAt: new Date().toISOString(), comment: 'Copie vide.', exercises: normalize({}, assessment, answers) };
-    }
+    if (!answers.some((a) => a.code.trim())) return emptyCopy(assessment, answers);
     const response = await client.beta.messages.create({
       model,
       max_tokens: 16000,
@@ -119,6 +121,62 @@ function createGrader(env = process.env) {
       exercises: normalize(result, assessment, answers),
     };
   };
+}
+
+// Requête JSON avec node:http (la version bureau tourne sur Node 16, sans fetch).
+function postJson(url, body, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const data = Buffer.from(JSON.stringify(body));
+    const req = (u.protocol === 'https:' ? https : http).request(u, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': data.length },
+      timeout: timeoutMs,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode >= 400) return reject(new Error(`IA locale : erreur ${res.statusCode} ${text.slice(0, 200)}`));
+        try { resolve(JSON.parse(text)); } catch (e) { reject(new Error('IA locale : réponse illisible.')); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('IA locale : pas de réponse (délai dépassé).')));
+    req.on('error', (e) => reject(e.code === 'ECONNREFUSED'
+      ? new Error('IA locale introuvable : installez Ollama (ollama.com) puis lancez « ollama pull ' + body.model + ' ».')
+      : e));
+    req.end(data);
+  });
+}
+
+// Petite IA locale via Ollama (https://ollama.com) : la sortie est contrainte au même schéma JSON.
+function ollamaGrader(env) {
+  const base = (env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const model = env.OLLAMA_MODEL;
+  return async function grade(assessment, answers) {
+    if (!answers.some((a) => a.code.trim())) return emptyCopy(assessment, answers);
+    const r = await postJson(`${base}/api/chat`, {
+      model,
+      stream: false,
+      format: SCHEMA,
+      options: { temperature: 0 },
+      messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt(assessment, answers) }],
+    }, 10 * 60 * 1000); // petit PC sans carte graphique : la correction peut prendre plusieurs minutes
+    const result = JSON.parse((r.message && r.message.content) || '{}');
+    return {
+      status: 'done',
+      model: `${model} (local)`,
+      gradedAt: new Date().toISOString(),
+      comment: String(result.comment || ''),
+      exercises: normalize(result, assessment, answers),
+    };
+  };
+}
+
+function createGrader(env = process.env) {
+  if (env.ANTHROPIC_API_KEY) return claudeGrader(env);
+  if (env.OLLAMA_MODEL) return ollamaGrader(env);
+  return null;
 }
 
 // Note finale sur le barème de l'épreuve (10, 15, 20…) : moyenne des exercices, chacun sur 10,

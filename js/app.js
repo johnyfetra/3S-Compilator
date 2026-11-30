@@ -457,8 +457,6 @@ async function openFromDisk(linked) {
 }
 
 function setupDesktop() {
-  $('adminLink').hidden = true;
-  $('examLink').hidden = true;
   $('filesBtn').querySelector('.label').textContent = 'Ouvrir';
   $('filesBtn').title = 'Ouvrir un fichier (Ctrl+O)';
   $('importBtn').hidden = false;

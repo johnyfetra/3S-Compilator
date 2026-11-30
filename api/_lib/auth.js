@@ -80,13 +80,18 @@ function config(env) {
   };
 }
 
+// Version bureau (DESKTOP=1) : pas de compte, l'espace enseignant est ouvert sur le PC.
+const isDesktop = (env) => env.DESKTOP === '1';
+
 function isConfigured(env) {
+  if (isDesktop(env)) return true;
   const c = config(env);
   return c.password.length >= 8 && c.secret.length >= 16;
 }
 
 // Compte connecté : { role: 'superadmin' | 'teacher', id, username, name, classes } ou null.
 async function currentUser(req, env, store) {
+  if (isDesktop(env)) return { role: 'superadmin', id: null, username: 'bureau', name: 'Enseignant', classes: null, desktop: true };
   const c = config(env);
   const payload = verify(parseCookies(req.headers.cookie)[COOKIE], c.secret);
   if (!payload) return null;

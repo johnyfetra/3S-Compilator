@@ -346,6 +346,7 @@ class PgStore {
           open boolean NOT NULL DEFAULT true,
           created_at timestamptz NOT NULL DEFAULT now()
         )`;
+        await sql`ALTER TABLE assessments ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false`;
         await sql`CREATE TABLE IF NOT EXISTS attempts (
           id uuid PRIMARY KEY,
           assessment_id uuid NOT NULL REFERENCES assessments (id) ON DELETE CASCADE,
@@ -539,7 +540,7 @@ class PgStore {
   static assessment(r) {
     return {
       id: r.id, title: r.title, kind: r.kind, className: r.class_name, teacherId: r.teacher_id, lang: r.lang,
-      scale: r.scale, instructions: r.instructions, exercises: r.exercises, open: r.open, createdAt: new Date(r.created_at).toISOString(),
+      scale: r.scale, instructions: r.instructions, exercises: r.exercises, open: r.open, published: r.published, createdAt: new Date(r.created_at).toISOString(),
     };
   }
 
@@ -557,8 +558,8 @@ class PgStore {
   async createAssessment(d) {
     await this.init();
     const sql = this.sql;
-    const [r] = await sql`INSERT INTO assessments (id, title, kind, class_name, teacher_id, lang, scale, instructions, exercises, open)
-      VALUES (${newId()}, ${d.title}, ${d.kind}, ${d.className}, ${d.teacherId}, ${d.lang}, ${d.scale}, ${d.instructions}, ${sql.json(d.exercises)}, ${d.open})
+    const [r] = await sql`INSERT INTO assessments (id, title, kind, class_name, teacher_id, lang, scale, instructions, exercises, open, published)
+      VALUES (${newId()}, ${d.title}, ${d.kind}, ${d.className}, ${d.teacherId}, ${d.lang}, ${d.scale}, ${d.instructions}, ${sql.json(d.exercises)}, ${d.open}, ${d.published})
       RETURNING *`;
     return PgStore.assessment(r);
   }
@@ -567,7 +568,7 @@ class PgStore {
     await this.init();
     const sql = this.sql;
     const [r] = await sql`UPDATE assessments SET title = ${d.title}, kind = ${d.kind}, class_name = ${d.className}, teacher_id = ${d.teacherId},
-      lang = ${d.lang}, scale = ${d.scale}, instructions = ${d.instructions}, exercises = ${sql.json(d.exercises)}, open = ${d.open}
+      lang = ${d.lang}, scale = ${d.scale}, instructions = ${d.instructions}, exercises = ${sql.json(d.exercises)}, open = ${d.open}, published = ${d.published}
       WHERE id = ${id} RETURNING *`;
     return r ? PgStore.assessment(r) : null;
   }

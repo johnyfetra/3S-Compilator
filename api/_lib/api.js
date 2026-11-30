@@ -9,7 +9,7 @@
 //                                           -> { id, editToken } ; bimestre en cours fixé par le serveur
 //   PUT    /api/submissions/:id             mise à jour (en-tête X-Edit-Token) ; le bimestre ne change pas
 //   POST   /api/admin/login | /logout       connexion (super admin ou professeur)
-//   GET    /api/admin/me                    { role, username, name, classes }
+//   GET    /api/admin/me                    { role, username, name, classes, desktop }
 //   GET    /api/admin/submissions?className=&studentId=&bimestre=&lang=&q=    (prof : ses classes seulement)
 //   GET    /api/admin/submissions/:id       devoir complet (code)
 //   DELETE /api/admin/submissions/:id
@@ -27,15 +27,17 @@
 // Épreuves (devoir, DS, examen) : le PDF est découpé en exercices dans le navigateur (js/exam-parse.js).
 //   GET    /api/assessments?className=&studentId=   épreuves ouvertes de la classe (+ déjà remise ?) (public)
 //   GET    /api/assessments/:id                     consignes et énoncés (épreuve ouverte)          (public)
+//   GET    /api/assessments/:id/result?studentId=   correction de sa copie, une fois publiée          (public)
 //   POST   /api/assessments/:id/submit              { studentId, answers: [{ code, output }] } : copie définitive,
 //                                                   corrigée aussitôt par l'IA (ANTHROPIC_API_KEY)
 //   GET    /api/admin/assessments                   épreuves visibles, avec nombre de copies et moyenne
-//   POST   /api/admin/assessments                   { title, kind, className, teacherId, lang, scale, instructions, exercises, open }
+//   POST   /api/admin/assessments                   { title, kind, className, teacherId, lang, scale, instructions, exercises, open, published }
 //   GET    /api/admin/assessments/:id               épreuve + copies (note finale de chacune)
 //   PUT    /api/admin/assessments/:id               mêmes champs que la création (barème modifiable à tout moment)
 //   DELETE /api/admin/assessments/:id               (supprime aussi les copies)
 //   GET    /api/admin/attempts/:id                  copie complète : code, sortie, correction ligne par ligne
-//   PUT    /api/admin/attempts/:id                  { scores: [note/10 | null], comment } : notes de l'enseignant
+//   PUT    /api/admin/attempts/:id                  { scores: [note/10 | null], comment, notes: [[{ line, text }]] } :
+//                                                   notes et remarques de l'enseignant sur les lignes du code
 //   POST   /api/admin/attempts/:id/grade            relance la correction automatique
 //   DELETE /api/admin/attempts/:id                  (l'élève pourra refaire l'épreuve)
 
@@ -234,6 +236,7 @@ async function validAssessment(body, store, user) {
     scale: SCALES.includes(Number(body.scale)) ? Number(body.scale) : 20,
     instructions: text(body.instructions, 'consignes', 5000, false),
     open: body.open !== false,
+    published: body.published === true, // correction visible par les élèves
   };
   if (!settings.classes.includes(data.className)) throw new HttpError(400, 'Classe inconnue.');
   if (!LANGS.has(data.lang)) throw new HttpError(400, 'Langage inconnu.');
@@ -265,7 +268,7 @@ const attemptSummary = (t, a) => ({
 // La correction ne bloque jamais l'enregistrement de la copie : en cas d'échec, elle reste à relancer.
 async function gradeAttempt(grader, assessment, attempt, store) {
   let grade;
-  if (!grader) grade = { status: 'pending', error: 'Correction automatique non configurée (ANTHROPIC_API_KEY manquant).' };
+  if (!grader) grade = { status: 'pending', error: 'Correction automatique non configurée (ANTHROPIC_API_KEY ou OLLAMA_MODEL manquant).' };
   else {
     try {
       grade = await grader(assessment, attempt.answers);
@@ -288,6 +291,40 @@ function validAnswers(body, assessment) {
   });
   if (answers.reduce((n, a) => n + a.code.length, 0) > MAX_CODE) throw new HttpError(413, 'Copie trop volumineuse.');
   return answers;
+}
+
+// Remarques de l'enseignant sur les lignes du code : une liste par exercice, lignes existantes uniquement.
+function validNotes(value, assessment, attempt) {
+  if (value === undefined) return assessment.exercises.map(() => []);
+  if (!Array.isArray(value)) throw new HttpError(400, 'Remarques attendues.');
+  return assessment.exercises.map((_, i) => {
+    const count = ((attempt.answers[i] && attempt.answers[i].code) || '').split('\n').length;
+    const list = Array.isArray(value[i]) ? value[i] : [];
+    if (list.length > 200) throw new HttpError(400, 'Trop de remarques.');
+    return list.filter((n) => n && Number.isInteger(n.line) && n.line >= 1 && n.line <= count)
+      .map((n) => ({ line: n.line, text: text(n.text, 'remarque', 500, false) }))
+      .filter((n) => n.text);
+  });
+}
+
+// Correction vue par l'élève : notes (celle de l'enseignant en priorité), commentaires et remarques par ligne.
+function studentResult(a, t) {
+  const ai = t.grade && t.grade.status === 'done' ? t.grade.exercises : [];
+  const o = t.override || {};
+  return {
+    id: a.id, title: a.title, kind: a.kind, lang: a.lang, scale: a.scale,
+    score: finalScore(t, a.scale), comment: (t.grade && t.grade.comment) || '', teacherComment: o.comment || '',
+    exercises: a.exercises.map((ex, i) => {
+      const r = ai[i] || null;
+      const manual = o.scores && typeof o.scores[i] === 'number' ? o.scores[i] : null;
+      return {
+        title: ex.title, statement: ex.statement, code: (t.answers[i] && t.answers[i].code) || '',
+        score: manual !== null ? manual : r ? r.score : null,
+        works: r ? r.works : null, comment: r ? r.comment : '',
+        lines: r ? r.lines : [], notes: (o.notes && o.notes[i]) || [],
+      };
+    }),
+  };
 }
 
 function createHandler(env = process.env, store = createStore(env), grader = createGrader(env)) {
@@ -320,11 +357,22 @@ function createHandler(env = process.env, store = createStore(env), grader = cre
         const className = url.searchParams.get('className') || '';
         const studentId = url.searchParams.get('studentId') || '';
         const done = UUID.test(studentId) ? new Set((await store.listAttempts({ studentId })).map((t) => t.assessmentId)) : new Set();
-        const list = (await store.listAssessments()).filter((a) => a.open && a.className === className);
-        return send(res, 200, list.map((a) => ({ id: a.id, title: a.title, kind: a.kind, lang: a.lang, exercises: a.exercises.length, submitted: done.has(a.id) })));
+        // Épreuves ouvertes, et épreuves fermées dont l'élève peut consulter la correction.
+        const list = (await store.listAssessments()).filter((a) => a.className === className && (a.open || (a.published && done.has(a.id))));
+        return send(res, 200, list.map((a) => ({
+          id: a.id, title: a.title, kind: a.kind, lang: a.lang, exercises: a.exercises.length, open: a.open,
+          submitted: done.has(a.id), corrected: Boolean(a.published && done.has(a.id)),
+        })));
       }
 
-      let m = /^\/assessments\/([^/]+)(\/submit)?$/.exec(route);
+      let m = /^\/assessments\/([^/]+)(\/submit|\/result)?$/.exec(route);
+      if (m && m[2] === '/result' && method === 'GET') {
+        const a = UUID.test(m[1]) ? await store.getAssessment(m[1]) : null;
+        const studentId = url.searchParams.get('studentId') || '';
+        const [t] = a && a.published && UUID.test(studentId) ? await store.listAttempts({ assessmentId: a.id, studentId }) : [];
+        if (!t) throw new HttpError(404, 'Correction pas encore disponible.');
+        return send(res, 200, studentResult(a, t));
+      }
       if (m) {
         const a = UUID.test(m[1]) ? await store.getAssessment(m[1]) : null;
         if (!a || !a.open) throw new HttpError(404, 'Épreuve introuvable ou fermée.');
@@ -375,7 +423,7 @@ function createHandler(env = process.env, store = createStore(env), grader = cre
 
         if (route === '/admin/me' && method === 'GET') {
           const { role, username, name, classes } = user;
-          return send(res, 200, { role, username, name, classes });
+          return send(res, 200, { role, username, name, classes, desktop: Boolean(user.desktop) });
         }
 
         if (route === '/admin/submissions' && method === 'GET') {
@@ -512,7 +560,8 @@ function createHandler(env = process.env, store = createStore(env), grader = cre
               return n;
             });
             const comment = text(body.comment, 'commentaire', 2000, false);
-            const override = scores.some((x) => x !== null) || comment ? { scores, comment } : null;
+            const notes = validNotes(body.notes, a, t);
+            const override = scores.some((x) => x !== null) || comment || notes.some((n) => n.length) ? { scores, comment, notes } : null;
             return send(res, 200, full(await store.updateAttempt(t.id, { override })));
           }
           if (!m[2] && method === 'DELETE') {

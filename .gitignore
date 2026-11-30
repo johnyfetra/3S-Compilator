@@ -1,10 +1,9 @@
 node_modules/
 data/
-.env
 .vercel/
 dist/
 .vercel
-.env*
 !.env.example
 .serena/
 .DS_Store
+config.bat

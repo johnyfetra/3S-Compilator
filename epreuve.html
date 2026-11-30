@@ -151,6 +151,39 @@
   </div>
 </main>
 
+<!-- 5. Correction publiée -->
+<div id="resultView" class="exam-view" hidden>
+  <section class="exam-subject pane result-head" aria-label="Ma correction">
+    <div class="pane-head">
+      <span id="rKind" class="exam-kind"></span>
+      <strong id="rTitle" class="result-title"></strong>
+      <div class="spacer"></div>
+      <span id="rScore" class="attempt-total"></span>
+      <button id="rBack" class="btn btn-ghost btn-small" type="button"><svg class="icon"><use href="#i-prev"/></svg><span>Mes épreuves</span></button>
+    </div>
+    <div class="exam-statement">
+      <p id="rComment" class="result-comment"></p>
+      <p id="rTeacher" class="callout callout-info"><strong>Mot du professeur</strong><span id="rTeacherText"></span></p>
+    </div>
+  </section>
+  <main class="workspace result-body">
+    <section class="pane result-exercise" aria-label="Exercice corrigé">
+      <div class="pane-head">
+        <nav id="rNav" class="ex-nav" aria-label="Exercices"></nav>
+        <strong id="rExTitle"></strong>
+        <span id="rExWorks" class="status-pill"></span>
+        <div class="spacer"></div>
+        <span id="rExScore" class="score"></span>
+      </div>
+      <div class="exam-statement result-statement">
+        <p id="rExText"></p>
+        <p id="rExComment" class="result-comment"></p>
+      </div>
+      <div id="rEditor" class="editor-host"></div>
+    </section>
+  </main>
+</div>
+
 <dialog id="confirmDialog" class="dialog confirm-dialog">
   <form id="confirmForm" method="dialog">
     <div class="dialog-head"><h2>Remettre ma copie ?</h2></div>
@@ -175,6 +208,7 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
+<script src="js/exam-parse.js"></script>
 <script type="module" src="js/exam.js"></script>
 </body>
 </html>

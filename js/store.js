@@ -101,6 +101,7 @@ export const api = {
   // Épreuves (côté élève) : liste de la classe, sujet, remise définitive de la copie.
   assessments: (className, studentId) => request('assessments?' + new URLSearchParams({ className, studentId })),
   assessment: (id) => request(`assessments/${encodeURIComponent(id)}`),
+  result: (id, studentId) => request(`assessments/${encodeURIComponent(id)}/result?` + new URLSearchParams({ studentId })),
   submitAttempt: (id, body) => request(`assessments/${encodeURIComponent(id)}/submit`, { method: 'POST', body }),
 
   login: (username, password) => request('admin/login', { method: 'POST', body: { username, password } }),

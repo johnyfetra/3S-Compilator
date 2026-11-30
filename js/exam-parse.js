@@ -1,10 +1,11 @@
 /*
- * Découpage d'un sujet (texte extrait du PDF) en exercices, et devinette de la classe et du langage.
- * Utilisé par l'espace enseignant (navigateur, window.ExamParse) et par les tests (require).
+ * Épreuves : outils partagés par le navigateur (window.ExamParse), la version bureau et les tests (require).
  *
  *   splitExercises(pages)          pages : [[ligne, ...], ...] -> { preamble, exercises: [{ title, statement }] }
  *   guessClass(text, classes)      la classe citée dans le sujet (ex. « TICE - Terminale ») ou ''
  *   guessLang(text)                langage cité dans le sujet, 'javascript' par défaut
+ *   annotate(code, lang, notes)    code avec les remarques insérées en commentaires sous leur ligne
+ *   copyText(assessment, copy)     copie complète (tous les exercices) en un seul fichier source
  */
 (function (global) {
   'use strict';
@@ -75,7 +76,42 @@
     return 'javascript';
   }
 
-  const api = { splitExercises, guessClass, guessLang };
+  // Python : #, tous les autres langages de l'application (y compris Algorithme) : //
+  const commentPrefix = (lang) => (lang === 'python' ? '#' : '//');
+
+  // notes : [{ line, text }] ; chaque remarque est insérée sous sa ligne, avec la même indentation.
+  function annotate(code, lang, notes) {
+    const c = commentPrefix(lang);
+    const byLine = new Map();
+    for (const n of notes || []) {
+      if (!byLine.has(n.line)) byLine.set(n.line, []);
+      byLine.get(n.line).push(n.text);
+    }
+    const out = [];
+    code.split('\n').forEach((src, i) => {
+      out.push(src);
+      const indent = /^\s*/.exec(src)[0];
+      for (const text of byLine.get(i + 1) || []) for (const part of String(text).split('\n')) out.push(`${indent}${c} ${part}`);
+    });
+    return out.join('\n');
+  }
+
+  // copy : { student, className, submittedAt, answers: [{ code }] }
+  function copyText(assessment, copy) {
+    const c = commentPrefix(assessment.lang);
+    const rule = `${c} ${'='.repeat(60)}`;
+    const lines = [rule, `${c} ${assessment.kind} : ${assessment.title}`, `${c} Élève : ${copy.student} (${copy.className})`,
+      `${c} Remise le ${new Date(copy.submittedAt).toLocaleString('fr-FR')}`, rule];
+    assessment.exercises.forEach((ex, i) => {
+      const code = (copy.answers[i] && copy.answers[i].code) || '';
+      lines.push('', `${c} ----- ${ex.title} -----`);
+      for (const l of ex.statement.split('\n')) lines.push(`${c} ${l}`);
+      lines.push('', code.trim() ? code.replace(/\s+$/, '') : `${c} (pas de réponse)`);
+    });
+    return lines.join('\n') + '\n';
+  }
+
+  const api = { splitExercises, guessClass, guessLang, commentPrefix, annotate, copyText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.ExamParse = api;
 })(typeof self !== 'undefined' ? self : globalThis);

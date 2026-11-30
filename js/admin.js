@@ -30,14 +30,15 @@ function show(view) {
   $('loginView').hidden = view !== 'login';
   $('dashView').hidden = view !== 'dash' || tab !== 'subs';
   $('examsView').hidden = view !== 'dash' || tab !== 'exams';
-  $('examsBtn').hidden = view !== 'dash';
+  const desktop = Boolean(me && me.desktop); // version bureau : pas de compte ni d'exercices rendus
+  $('examsBtn').hidden = view !== 'dash' || desktop;
   $('examsBtn').querySelector('.label').textContent = tab === 'exams' ? 'Exercices rendus' : 'Épreuves';
-  $('logoutBtn').hidden = view !== 'dash';
+  $('logoutBtn').hidden = view !== 'dash' || desktop;
   $('userBadge').hidden = view !== 'dash';
   $('studentsBtn').hidden = view !== 'dash';
   $('statsBtn').hidden = view !== 'dash';
   $('settingsBtn').hidden = !isSuper;
-  $('teachersBtn').hidden = !isSuper;
+  $('teachersBtn').hidden = !isSuper || desktop;
 }
 
 function fillOptions(select, items, label) {
@@ -115,8 +116,10 @@ const myClasses = () => (me.role === 'superadmin' ? settings.classes : settings.
 async function openDashboard() {
   me = await api.me();
   settings = await api.settings();
+  if (me.desktop) tab = 'exams';
   show('dash');
-  $('userBadge').textContent = me.role === 'superadmin' ? 'Super admin' : `${me.name} · ${me.classes.length} classe${me.classes.length > 1 ? 's' : ''}`;
+  if (me.desktop) refreshExams();
+  $('userBadge').textContent = me.desktop ? 'Version bureau' : me.role === 'superadmin' ? 'Super admin' : `${me.name} · ${me.classes.length} classe${me.classes.length > 1 ? 's' : ''}`;
   $('userBadge').title = me.role === 'superadmin' ? '' : me.classes.join(', ');
   fillOptions($('fClass'), myClasses(), me.role === 'superadmin' ? 'Toutes les classes' : 'Toutes mes classes');
   fillOptions($('fBimestre'), settings.bimestres, 'Tous les bimestres');
@@ -789,6 +792,8 @@ async function selectExam(id) {
   scale.textContent = '';
   for (const n of SCALES) scale.add(new Option(`Note sur ${n}`, n, false, n === a.scale));
   $('eToggle').textContent = a.open ? 'Fermer aux élèves' : 'Ouvrir aux élèves';
+  $('ePublish').textContent = a.published ? 'Masquer les corrections' : 'Publier les corrections';
+  $('ePublish').classList.toggle('btn-secondary', !a.published);
   delete $('eDelete').dataset.confirm;
   $('eDelete').classList.remove('btn-danger');
 
@@ -832,6 +837,7 @@ async function patchExam(change) {
 
 $('eScale').addEventListener('change', () => patchExam({ scale: Number($('eScale').value) }));
 $('eToggle').addEventListener('click', () => patchExam({ open: !currentExam.open }));
+$('ePublish').addEventListener('click', () => patchExam({ published: !currentExam.published }));
 $('eEdit').addEventListener('click', () => openExamForm(currentExam));
 $('eDelete').addEventListener('click', async () => {
   const btn = $('eDelete');
@@ -979,9 +985,10 @@ async function openExamForm(existing, draft = {}, note = '') {
   const scale = $('xScale');
   scale.textContent = '';
   for (const n of SCALES) scale.add(new Option(String(n), n, false, n === a.scale));
-  $('xTeacherField').hidden = me.role !== 'superadmin';
+  $('xTeacherField').hidden = me.role !== 'superadmin' || me.desktop;
   if (me.role === 'superadmin') fillTeachers(a.teacherId);
   $('xOpen').checked = a.open !== false;
+  $('xPublished').checked = a.published === true;
   $('xInstructions').value = a.instructions || '';
   const box = $('xExercises');
   box.textContent = '';
@@ -1010,6 +1017,7 @@ $('examForm').addEventListener('submit', async (e) => {
     lang: $('xLang').value,
     scale: Number($('xScale').value),
     open: $('xOpen').checked,
+    published: $('xPublished').checked,
     instructions: $('xInstructions').value.trim(),
     exercises: [...$('xExercises').children].map((row) => ({
       title: row.querySelector('.x-title').value.trim(),
@@ -1032,9 +1040,92 @@ $('examForm').addEventListener('submit', async (e) => {
 const VERDICT = { correct: 'Correct', acceptable: 'Acceptable', incorrect: 'Incorrect' };
 const WORKS = { oui: 'Fonctionne', partiellement: 'Fonctionne en partie', non: 'Ne fonctionne pas' };
 
+let lineNotes = []; // remarques de l'enseignant, par exercice : [[{ line, text }]]
+
+// Code de l'élève ligne par ligne : avis de la correction automatique et remarques de l'enseignant.
+// Un clic sur une ligne ouvre (ou modifie) la remarque de cette ligne.
+function codeTable(i, code, r) {
+  const verdicts = new Map((r ? r.lines : []).map((l) => [l.line, l]));
+  const table = el('table', undefined, 'code-review');
+  const tbody = table.appendChild(el('tbody'));
+  const rerender = () => table.replaceWith(codeTable(i, code, r));
+  code.split('\n').forEach((src, k) => {
+    const line = k + 1;
+    const n = verdicts.get(line);
+    const tr = el('tr', undefined, 'code-line');
+    tr.title = 'Cliquer pour ajouter une remarque sur cette ligne';
+    if (n) tr.dataset.verdict = n.verdict;
+    const note = el('td', undefined, 'note');
+    if (n) {
+      note.appendChild(el('span', VERDICT[n.verdict], `verdict verdict-${n.verdict}`));
+      if (n.comment) note.append(' · ' + n.comment);
+    }
+    tr.append(el('td', String(line), 'n'), el('td', src, 'src'), note);
+    tr.addEventListener('click', () => editNote(tbody, tr, i, line, rerender));
+    tbody.appendChild(tr);
+    const mine = lineNotes[i].find((x) => x.line === line);
+    if (mine) {
+      const row = el('tr', undefined, 'teacher-note');
+      const cell = el('td');
+      cell.colSpan = 2;
+      cell.appendChild(el('span', `Remarque : ${mine.text}`));
+      const del = rosterButton('trash', 'Supprimer la remarque', (e) => {
+        e.stopPropagation();
+        lineNotes[i] = lineNotes[i].filter((x) => x.line !== line);
+        rerender();
+      });
+      row.append(el('td', '✎', 'n'), cell, el('td'));
+      row.lastChild.appendChild(del);
+      row.addEventListener('click', () => editNote(tbody, row, i, line, rerender));
+      tbody.appendChild(row);
+    }
+  });
+  return table;
+}
+
+function editNote(tbody, after, i, line, rerender) {
+  if (tbody.querySelector('.teacher-note.editing')) return;
+  const current = lineNotes[i].find((x) => x.line === line);
+  const row = el('tr', undefined, 'teacher-note editing');
+  const cell = el('td');
+  cell.colSpan = 3;
+  const input = document.createElement('textarea');
+  input.rows = 2;
+  input.maxLength = 500;
+  input.value = current ? current.text : '';
+  input.placeholder = `Remarque sur la ligne ${line} (Entrée pour valider, Échap pour annuler)`;
+  input.setAttribute('aria-label', `Remarque sur la ligne ${line}`);
+  cell.appendChild(input);
+  row.append(el('td', '✎', 'n'), cell);
+  // Sous la ligne de code ; la remarque existante est masquée pendant qu'on la modifie.
+  const codeRow = after.classList.contains('code-line') ? after : after.previousElementSibling;
+  const shown = codeRow.nextElementSibling;
+  if (shown && shown.classList.contains('teacher-note')) shown.hidden = true;
+  codeRow.after(row);
+  input.focus();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    if (save) {
+      const text = input.value.trim();
+      lineNotes[i] = lineNotes[i].filter((x) => x.line !== line);
+      if (text) lineNotes[i].push({ line, text });
+      lineNotes[i].sort((x, y) => x.line - y.line);
+    }
+    rerender();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
 function renderAttempt(t) {
   currentAttempt = t;
   const a = t.assessment;
+  lineNotes = a.exercises.map((_, i) => ((t.override && t.override.notes && t.override.notes[i]) || []).map((n) => ({ ...n })));
   const g = t.grade || {};
   $('aStudent').textContent = `${t.student} · ${t.className}`;
   $('aMeta').textContent = `${a.kind} · ${a.title} · remise le ${fmtDate(t.submittedAt)}${g.gradedAt ? ` · corrigée le ${fmtDate(g.gradedAt)}` : ''}`;
@@ -1074,25 +1165,9 @@ function renderAttempt(t) {
     card.appendChild(el('p', ex.statement, 'statement'));
     if (r && r.comment) card.appendChild(el('p', r.comment));
 
-    const lines = answer.code.split('\n');
     if (!answer.code.trim()) card.appendChild(el('p', 'Aucune réponse.', 'muted'));
     else {
-      const notes = new Map((r ? r.lines : []).map((l) => [l.line, l]));
-      const table = el('table', undefined, 'code-review');
-      const tbody = table.appendChild(el('tbody'));
-      lines.forEach((src, k) => {
-        const n = notes.get(k + 1);
-        const tr = el('tr');
-        if (n) tr.dataset.verdict = n.verdict;
-        const note = el('td', undefined, 'note');
-        if (n) {
-          note.appendChild(el('span', VERDICT[n.verdict], `verdict verdict-${n.verdict}`));
-          if (n.comment) note.append(' · ' + n.comment);
-        }
-        tr.append(el('td', String(k + 1), 'n'), el('td', src, 'src'), note);
-        tbody.appendChild(tr);
-      });
-      card.appendChild(table);
+      card.appendChild(codeTable(i, answer.code, r));
     }
     const out = document.createElement('details');
     out.appendChild(el('summary', answer.output ? 'Dernière sortie du programme' : 'Programme jamais exécuté par l\'élève'));
@@ -1114,7 +1189,7 @@ async function openAttempt(id) {
 $('aSave').addEventListener('click', async () => {
   const scores = [...$('aExercises').querySelectorAll('.a-score')].map((i) => (i.value === '' ? null : Number(i.value)));
   try {
-    renderAttempt(await api.updateAttempt(currentAttempt.id, { scores, comment: $('aTeacherComment').value.trim() }));
+    renderAttempt(await api.updateAttempt(currentAttempt.id, { scores, comment: $('aTeacherComment').value.trim(), notes: lineNotes }));
     toast('Notes enregistrées');
     selectExam(currentExam.id);
     refreshExams();
